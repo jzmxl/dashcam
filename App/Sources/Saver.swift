@@ -22,6 +22,13 @@ struct SaveJob: Codable, Identifiable, Equatable {
     var got: Int64
     var total: Int64
     var asked: Date
+    /// Added later, so older saved lists still open.
+    var locked: Bool?
+    var backedUp: Date?
+    var cleared: Bool?
+    var edited: Bool?
+    var fileName: String? { if case .done(let n) = state { return n }; return nil }
+    var url: URL? { fileName.map(Saver.url) }
 
     init(title: String, side: Side, recorded: Date, seconds: TimeInterval, pieces: [Piece] = [], window: DateInterval? = nil) {
         id = UUID(); self.title = title; self.side = side; self.recorded = recorded; self.seconds = seconds
@@ -74,15 +81,47 @@ struct SaveJob: Codable, Identifiable, Equatable {
             let a = d.position(of: i, offset: 0), b = i + 1 < d.shots.count ? min(d.position(of: i + 1, offset: 0), a + d.clipLength + 2) : a + d.clipLength + 2
             guard let f = d.shots[i].file(s), r.lowerBound < b, r.upperBound > a else { return nil }
             // Running to the end of a clip means all of it, even if it's a touch longer than the camera's usual minute.
-            return .init(file: f, from: max(0, r.lowerBound - a), to: r.upperBound >= b ? 3600 : r.upperBound - a)
+            let lag = d.shots[i].lag(s)
+            return .init(file: f, from: max(0, r.lowerBound - a - lag), to: r.upperBound >= b ? 3600 : max(0.1, r.upperBound - a - lag))
         }
     }
     func saveLast(_ s: TimeInterval, side: Side) {
         let now = hub.cameraNow
         add([SaveJob(title: "Last \(Int(s)) seconds", side: side, recorded: now.addingTimeInterval(-s), seconds: s, window: DateInterval(start: now.addingTimeInterval(-s), end: now))])
     }
+    /// Saves events that turned up since this was switched on.
+    func autoSave(_ l: Library) {
+        guard autoEvents, hub.link == .ready else { return }
+        if autoSince == 0 { autoSince = Date().timeIntervalSince1970; return }
+        for e in l.events.reversed() where e.start.timeIntervalSince1970 > autoSince && !saved(e) && hub.events.contains(e) && !autoDone.contains(e.id) {
+            autoDone = Array((autoDone + [e.id]).suffix(400)); save(e, title: e.title)
+        }
+    }
+    @AppStorage("autoEvents") var autoEvents = true
+    @AppStorage("autoSince") private var autoSince = 0.0
+    private var autoDone: [String] { get { UserDefaults.standard.stringArray(forKey: "autoDone") ?? [] } set { UserDefaults.standard.set(newValue, forKey: "autoDone") } }
+
+    /// Takes in a video made in the app: an edit, a merge or a time-lapse.
+    func adopt(_ file: URL, title: String, from: SaveJob?, side: Side, recorded: Date, seconds: TimeInterval) throws {
+        var name = "\(Say.fileName(recorded)) \(title).mp4", n = 2
+        while FileManager.default.fileExists(atPath: Self.url(name).path) { name = "\(Say.fileName(recorded)) \(title) \(n).mp4"; n += 1 }
+        try FileManager.default.moveItem(at: file, to: Self.url(name))
+        var j = SaveJob(title: title, side: side, recorded: recorded, seconds: seconds, pieces: from?.pieces ?? [])
+        j.state = .done(name); j.edited = true
+        j.total = Int64((try? Self.url(name).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0); j.got = j.total
+        jobs.insert(j, at: 0)
+        if addToPhotos { Task { await Self.toPhotos(Self.url(name)) } }
+    }
+    func lock(_ j: SaveJob, _ on: Bool) { change(j.id) { $0.locked = on } }
+    func backedUp(_ id: UUID, clear: Bool) {
+        change(id) { $0.backedUp = Date() }
+        guard clear, let j = jobs.first(where: { $0.id == id }), j.locked != true, let u = j.url else { return }
+        try? FileManager.default.removeItem(at: u); change(id) { $0.cleared = true }
+    }
+
     func retry(_ j: SaveJob) { change(j.id) { $0.state = .queued; $0.asked = Date() }; go() }
     func remove(_ j: SaveJob) {
+        guard j.locked != true else { return }
         let current = j.state == .saving
         if case .done(let n) = j.state { try? FileManager.default.removeItem(at: Self.url(n)) }
         jobs.removeAll { $0.id == j.id }

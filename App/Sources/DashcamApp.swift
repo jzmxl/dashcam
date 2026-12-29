@@ -1,17 +1,20 @@
+import DashKit
 import SwiftUI
 
 @main struct DashcamApp: App {
     @StateObject private var hub: Hub
     @StateObject private var saver: Saver
+    @StateObject private var door: Door
     @Environment(\.scenePhase) private var phase
-    @State private var tab: Int
     @State private var camera = false
+    private let engine = Engine.shared
 
     init() {
-        let h = Hub()
-        _hub = StateObject(wrappedValue: h); _saver = StateObject(wrappedValue: Saver(hub: h))
-        let s = Launch.value("-screen") ?? ""
-        _tab = State(initialValue: ["events": 1, "event": 1, "live": 2, "saved": 3][s] ?? 0)
+        let e = Engine.shared
+        _hub = StateObject(wrappedValue: e.hub); _saver = StateObject(wrappedValue: e.saver); _door = StateObject(wrappedValue: e.door)
+        #if DEBUG
+        Practice.begin(e)
+        #endif
         let bar = UITabBarAppearance(); bar.configureWithOpaqueBackground(); bar.backgroundColor = UIColor(Color.night)
         UITabBar.appearance().standardAppearance = bar; UITabBar.appearance().scrollEdgeAppearance = bar
         let nav = UINavigationBarAppearance(); nav.configureWithOpaqueBackground(); nav.backgroundColor = UIColor(Color.night); nav.shadowColor = .clear
@@ -19,79 +22,51 @@ import SwiftUI
     }
     var body: some Scene {
         WindowGroup {
-            TabView(selection: $tab) {
-                DrivesView(camera: $camera, tab: $tab).tabItem { Label("Drives", systemImage: "road.lanes") }.tag(0)
-                EventsView(camera: $camera).tabItem { Label("Events", systemImage: "exclamationmark.triangle") }.tag(1).badge(hub.events.filter(hub.isNew).count)
-                LiveView(tab: $tab, camera: $camera).tabItem { Label("Live", systemImage: "dot.radiowaves.left.and.right") }.tag(2)
-                SavedView().tabItem { Label("Saved", systemImage: "arrow.down.circle") }.tag(3).badge(saver.running.count)
-            }
-            .tint(.sky).preferredColorScheme(.dark).environmentObject(hub).environmentObject(saver)
-            .sheet(isPresented: $camera) { CameraView().environmentObject(hub).environmentObject(saver).preferredColorScheme(.dark).tint(.sky) }
-            .onChange(of: phase) { p in if p == .active { hub.start(); saver.go() } else if p == .background, saver.running.isEmpty { hub.rest() } }
-            .onAppear {
-                hub.start(); saver.go()
-                if Launch.value("-screen") == "check" { camera = true }
-                #if DEBUG
-                if Launch.value("-pair") != nil { Task { for _ in 0..<30 where hub.link != .needsPairing { try? await Task.sleep(nanoseconds: 300_000_000) }; hub.pair() } }
-                #endif
-            }
-        }
-    }
-}
-
-/// What to show when there's no camera, and the way to pair.
-struct ConnectCard: View {
-    @EnvironmentObject private var hub: Hub
-    var body: some View {
-        switch hub.link {
-        case .ready: EmptyView()
-        case .looking: HStack(spacing: 12) { ProgressView(); Text("Looking for your camera").foregroundStyle(Color.soft) }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(Color.panel, in: RoundedRectangle(cornerRadius: 16))
-        case .away:
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Join the camera's Wi-Fi").font(.head(24))
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("1. Turn on Wi-Fi in the camera's menu.")
-                    Text("2. On your iPhone, open Settings, then Wi-Fi, and join the network starting 70mai_A810.")
-                    Text("3. If iPhone says there's no internet, choose to stay connected, then come back here.")
-                }.font(.subheadline).foregroundStyle(Color.soft)
-                if let p = hub.problem { Text(p).font(.footnote).foregroundStyle(Color.coral) }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(Color.panel, in: RoundedRectangle(cornerRadius: 16))
-        case .needsPairing, .pairing:
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Camera found").font(.head(24))
-                if case .pairing(let press) = hub.link {
-                    HStack(spacing: 12) { ProgressView(); Text(press ? "Now press the button on the camera to allow this iPhone." : "Asking the camera") }
-                    Button("Cancel") { hub.stopPairing() }.buttonStyle(Pill(wide: true))
-                } else {
-                    Text("Pair once and the app remembers it. Do this while parked, because you'll need to press a button on the camera.").font(.subheadline).foregroundStyle(Color.soft)
-                    if let p = hub.problem { Text(p).font(.footnote).foregroundStyle(Color.coral) }
-                    Button("Pair with the camera") { hub.pair() }.buttonStyle(Pill(fill: .sky, ink: .ink, wide: true))
+            Locked { tabs }
+                .shared(engine)
+                .onOpenURL { u in if u.host == "events" { door.tab = 1 } }
+                .onChange(of: phase) { p in
+                    if p == .active { hub.start(); saver.go(); engine.backup.run(); if hub.link == .ready { engine.routes.inCar() } }
+                    else if p == .background, saver.running.isEmpty { hub.rest() }
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(16).background(Color.panel, in: RoundedRectangle(cornerRadius: 16))
+                .onChange(of: hub.link) { l in if l == .ready { engine.routes.inCar(); saver.go() } }
+                .onChange(of: saver.running.count) { n in if n == 0 { engine.backup.run() } }
+                .onAppear(perform: begin)
         }
+    }
+    private var tabs: some View {
+        TabView(selection: $door.tab) {
+            DrivesView(camera: $camera, tab: $door.tab).tabItem { Label("Drives", systemImage: "road.lanes") }.tag(0)
+            EventsView(camera: $camera).tabItem { Label("Events", systemImage: "exclamationmark.triangle") }.tag(1).badge(hub.events.filter(hub.isNew).count)
+            LiveView(tab: $door.tab, camera: $camera).tabItem { Label("Live", systemImage: "dot.radiowaves.left.and.right") }.tag(2)
+            SavedView().tabItem { Label("Saved", systemImage: "arrow.down.circle") }.tag(3).badge(saver.running.count)
+        }
+        .sheet(isPresented: $camera) { CameraView().shared(engine) }
+    }
+    private func begin() {
+        hub.start(); saver.go()
+        #if DEBUG
+        if ["check", "settings", "controls", "nas", "routes"].contains(Launch.value("-screen") ?? "") { camera = true }
+        if Launch.value("-pair") != nil { Task { for _ in 0..<30 where hub.link != .needsPairing { try? await Task.sleep(nanoseconds: 300_000_000) }; hub.pair() } }
+        #endif
     }
 }
 
-struct Header: View {
-    let title: String
-    @Binding var camera: Bool
-    @EnvironmentObject private var hub: Hub
-    private var status: String {
-        switch hub.link {
-        case .ready: return hub.loading && hub.library.drives.isEmpty ? "Reading the card" : hub.speed > 100_000 ? "A810 connected, \(Say.speed(hub.speed))" : "A810 connected"
-        case .looking: return "Looking for the camera"
-        case .away: return hub.library.drives.isEmpty ? "Not connected" : "Not connected, showing the last list"
-        default: return "Needs pairing"
-        }
-    }
-    var body: some View {
-        HStack(alignment: .bottom) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.head(36)).accessibilityAddTraits(.isHeader)
-                HStack(spacing: 6) { Circle().fill(hub.link == .ready ? Color.sky : Color.coral).frame(width: 8, height: 8); Text(status) }.font(.subheadline).foregroundStyle(Color.soft)
-            }
-            Spacer()
-            Button { camera = true } label: { RoundIcon(name: "slider.horizontal.3", size: 44) }.accessibilityLabel("Camera and settings")
-        }.padding(.top, 12)
+extension View {
+    @MainActor func shared(_ e: Engine) -> some View {
+        environmentObject(e.hub).environmentObject(e.saver).environmentObject(e.journal).environmentObject(e.routes)
+            .environmentObject(e.backup).environmentObject(e.detective).preferredColorScheme(.dark).tint(.sky)
     }
 }
+
+#if DEBUG
+/// Sets things up when the app is run against the pretend camera and home.
+@MainActor enum Practice {
+    static func begin(_ e: Engine) {
+        e.door.tab = ["events": 1, "event": 1, "live": 2, "saved": 3, "edit": 3, "evidence": 3, "join": 3][Launch.value("-screen") ?? ""] ?? 0
+        if let h = Launch.value("-home") { e.routes.address = h; e.routes.token = "good"; e.routes.tracker = "device_tracker.car"; e.routes.trackerName = "Test Car Location" }
+        if let n = Launch.value("-nas") { var d = NAS.Details(); d.address = n; d.user = "me"; d.password = "p&ss word"; e.backup.details = d; e.backup.on = true }
+        if Launch.value("-marks") != nil, e.journal.bookmarks.isEmpty, let d = Calendar.current.date(bySettingHour: 8, minute: 19, second: 40, of: Date().addingTimeInterval(-86400)) { e.journal.add(d, "Nice view over the river") }
+    }
+}
+#endif

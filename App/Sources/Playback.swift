@@ -1,4 +1,6 @@
 import AVFoundation
+import AVKit
+import CoreImage
 import DashKit
 import SwiftUI
 
@@ -48,6 +50,14 @@ final class ClipFeed: NSObject, AVAssetResourceLoaderDelegate {
     @Published private(set) var waiting = true
     @Published private(set) var problem: String?
     @Published private(set) var side = Side.front
+    /// Off plays the camera's small copy when there is one.
+    @Published var full = false { didSet { if full != oldValue { reopen() } } }
+    @Published var bright = false { didSet { Task { await light() } } }
+    @Published var skipStops = false
+    @Published private(set) var skimming: UIImage?
+    /// Stretches where the car stood still.
+    var stops: [DateInterval] = []
+    private var skim: Task<Void, Never>?
     @Published var rate: Float = 1 { didSet { if playing { player.rate = rate } } }
     let drive: Drive
     let player = AVPlayer()
@@ -73,7 +83,7 @@ final class ClipFeed: NSObject, AVAssetResourceLoaderDelegate {
         kvo.append(player.observe(\.timeControlStatus) { [weak self] p, _ in DispatchQueue.main.async { guard let s = self else { return }; s.waiting = s.feed == nil || (s.playing && p.timeControlStatus != .playing) } })
     }
     func close() {
-        loading?.cancel(); player.pause(); player.replaceCurrentItem(with: nil); feed?.stop(); next?.2.stop()
+        skim?.cancel(); loading?.cancel(); player.pause(); player.replaceCurrentItem(with: nil); feed?.stop(); next?.2.stop()
         if let w = watch { player.removeTimeObserver(w); watch = nil }
         bag.forEach(NotificationCenter.default.removeObserver); bag = []; kvo = []
     }
@@ -81,8 +91,9 @@ final class ClipFeed: NSObject, AVAssetResourceLoaderDelegate {
     var moment: Date { drive.start.addingTimeInterval(position) }
     private func tick(_ t: Double) {
         guard index >= 0, !seeking, loading == nil, t.isFinite else { return }
-        position = drive.position(of: index, offset: t)
+        position = drive.position(of: index, offset: t + drive.shots[index].lag(side))
         if t > 5 { prepareNext() }
+        if skipStops, playing, let s = stops.first(where: { $0.start <= moment && $0.end > moment.addingTimeInterval(4) }) { seek(s.end.timeIntervalSince(drive.start)) }
     }
     private func prepareNext() {
         let n = index + 1
@@ -92,7 +103,7 @@ final class ClipFeed: NSObject, AVAssetResourceLoaderDelegate {
         next?.2.stop(); next = nil
         let side = side
         Task {
-            guard let r = try? await hub.reader(f), (try? await r.index()) != nil else { return }
+            guard let r = try? await hub.viewer(f, full: full), (try? await r.index()) != nil else { return }
             guard n == index + 1, side == self.side else { return }
             next = (n, side, ClipFeed(r, name: f.name))
             try? await r.fill([0..<6_000_000])
@@ -100,7 +111,35 @@ final class ClipFeed: NSObject, AVAssetResourceLoaderDelegate {
     }
     private func advance() { index + 1 < drive.shots.count ? open(index + 1, 0) : pause() }
 
-    func toggle() { playing ? pause() : play() }
+    private func reopen() { next?.2.stop(); next = nil; preparing = nil; guard index >= 0 else { return }; let p = drive.locate(position); open(p.index, p.offset) }
+    private func light() async {
+        guard let i = player.currentItem else { return }
+        guard bright else { i.videoComposition = nil; return }
+        _ = try? await i.asset.loadTracks(withMediaType: .video)
+        if bright, i === player.currentItem { i.videoComposition = AVMutableVideoComposition(asset: i.asset) { r in r.finish(with: Light.up(r.sourceImage).cropped(to: r.sourceImage.extent), context: nil) } }
+    }
+
+    /// Runs through the drive on whole frames only, which is far less to fetch than playing it fast.
+    func startSkim(_ frames: Frames, step: TimeInterval = 4) {
+        pause(); skim?.cancel()
+        skim = Task {
+            var t = position, ready: [(TimeInterval, Task<UIImage?, Never>)] = []
+            func want() { while ready.count < 4, t < drive.length { let at = t; ready.append((at, Task { await frames.image(drive, side, at, width: 1280, full: full) })); t += step
+                if skipStops, let s = stops.first(where: { $0.contains(drive.start.addingTimeInterval(t)) }) { t = s.end.timeIntervalSince(drive.start) + 1 } } }
+            want()
+            while !ready.isEmpty, !Task.isCancelled {
+                let (at, job) = ready.removeFirst(); want()
+                let began = Date()
+                if let i = await job.value, !Task.isCancelled { skimming = i; position = at }
+                let left = 0.16 + began.timeIntervalSinceNow; if left > 0 { try? await Task.sleep(nanoseconds: UInt64(left * 1e9)) }
+            }
+            ready.forEach { $0.1.cancel() }
+            if !Task.isCancelled { stopSkim() }
+        }
+    }
+    func stopSkim() { skim?.cancel(); skim = nil; guard skimming != nil else { return }; skimming = nil; seek(position) }
+
+    func toggle() { if skimming != nil { stopSkim(); return }; playing ? pause() : play() }
     func play() {
         playing = true; try? AVAudioSession.sharedInstance().setCategory(.playback); try? AVAudioSession.sharedInstance().setActive(true)
         if index < 0 || problem != nil { let p = drive.locate(position); open(p.index, p.offset) } else { player.rate = rate }
@@ -109,13 +148,14 @@ final class ClipFeed: NSObject, AVAssetResourceLoaderDelegate {
 
     /// Quick while dragging, exact when let go.
     func seek(_ t: TimeInterval, exact: Bool = true) {
+        if skimming != nil { skim?.cancel(); skim = nil; skimming = nil }
         let t = max(0, min(t, drive.length - 0.2)); position = t
         let p = drive.locate(t)
         guard p.index == index, feed != nil, loading == nil else { if exact { open(p.index, p.offset) }; return }
         if seeking && !exact { return }
         seeking = true
         let slack = exact ? CMTime.zero : CMTime(seconds: 1, preferredTimescale: 600)
-        player.seek(to: CMTime(seconds: p.offset, preferredTimescale: 600), toleranceBefore: slack, toleranceAfter: slack) { [weak self] _ in DispatchQueue.main.async { self?.seeking = false } }
+        player.seek(to: CMTime(seconds: max(0, p.offset - drive.shots[index].lag(side)), preferredTimescale: 600), toleranceBefore: slack, toleranceAfter: slack) { [weak self] _ in DispatchQueue.main.async { self?.seeking = false } }
     }
     func show(_ s: Side) {
         guard s != side else { return }
@@ -130,11 +170,13 @@ final class ClipFeed: NSObject, AVAssetResourceLoaderDelegate {
         loading = Task {
             do {
                 let fd: ClipFeed
-                if let r = ready { fd = r } else { let r = try await hub.reader(f); _ = try await r.index(); fd = ClipFeed(r, name: f.name) }
+                if let r = ready { fd = r } else { let r = try await hub.viewer(f, full: full); _ = try await r.index(); fd = ClipFeed(r, name: f.name) }
                 try Task.checkCancellation()
                 feed?.stop(); feed = fd
                 let item = AVPlayerItem(asset: fd.asset); item.preferredForwardBufferDuration = 20
                 player.replaceCurrentItem(with: item)
+                if bright { await light() }
+                let offset = offset - drive.shots[i].lag(side)
                 if offset > 0.05 { await item.seek(to: CMTime(seconds: offset, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }
                 try Task.checkCancellation()
                 loading = nil
@@ -162,6 +204,13 @@ final class ClipFeed: NSObject, AVAssetResourceLoaderDelegate {
     private var watch: Any?
     private var seeking = false
     private var task: Task<Void, Never>?
+    /// How much later the rear file starts.
+    private var behind: Double { shot.lag(.rear) }
+    @Published var bright = false { didSet { light() } }
+    private func light() {
+        for p in players.values { guard let i = p.currentItem else { continue }
+            i.videoComposition = bright ? AVMutableVideoComposition(asset: i.asset) { r in r.finish(with: Light.up(r.sourceImage).cropped(to: r.sourceImage.extent), context: nil) } : nil }
+    }
     private var lead: AVPlayer { players[shot.front == nil ? .rear : .front]! }
 
     init(_ shot: Shot, hub: Hub) {
@@ -179,7 +228,7 @@ final class ClipFeed: NSObject, AVAssetResourceLoaderDelegate {
             for s in [Side.rear, .front] {
                 guard let f = shot.file(s), let p = players[s] else { continue }
                 do {
-                    let r = try await hub.reader(f), m = try await r.index(), d = ClipFeed(r, name: f.name)
+                    let r = try await hub.viewer(f), m = try await r.index(), d = ClipFeed(r, name: f.name)
                     feeds.append(d); length = max(s == .front || shot.front == nil ? m.duration : length, 1)
                     p.replaceCurrentItem(with: AVPlayerItem(asset: d.asset))
                 } catch { if !(error is CancellationError) { problem = error.localizedDescription } }
@@ -194,7 +243,7 @@ final class ClipFeed: NSObject, AVAssetResourceLoaderDelegate {
         position = t
         if t >= length - 0.15 { pause(); return }
         // If the two drift apart while loading, bring the rear back in line.
-        if playing, let r = players[.rear], r !== lead, lead.timeControlStatus == .playing, abs(r.currentTime().seconds - t) > 0.3 { r.seek(to: CMTime(seconds: t + 0.05, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }
+        if playing, let r = players[.rear], r !== lead, lead.timeControlStatus == .playing, t > behind, abs(r.currentTime().seconds - (t - behind)) > 0.3 { r.seek(to: CMTime(seconds: t - behind + 0.05, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }
     }
     func toggle() { if playing { pause() } else { if position >= length - 0.3 { seek(0) }; play() } }
     func play() { try? AVAudioSession.sharedInstance().setCategory(.playback); playing = true; players.values.forEach { $0.rate = slow ? 0.25 : 1 } }
@@ -203,17 +252,56 @@ final class ClipFeed: NSObject, AVAssetResourceLoaderDelegate {
     func seek(_ t: Double, exact: Bool = true) {
         position = t; if seeking && !exact { return }
         seeking = true
-        let c = CMTime(seconds: t, preferredTimescale: 600), slack = exact ? CMTime.zero : CMTime(seconds: 1, preferredTimescale: 600)
-        for p in players.values where p !== lead { p.seek(to: c, toleranceBefore: slack, toleranceAfter: slack) }
+        let c = CMTime(seconds: t, preferredTimescale: 600), other = CMTime(seconds: max(0, t - behind), preferredTimescale: 600), slack = exact ? CMTime.zero : CMTime(seconds: 1, preferredTimescale: 600)
+        for p in players.values where p !== lead { p.seek(to: other, toleranceBefore: slack, toleranceAfter: slack) }
         lead.seek(to: c, toleranceBefore: slack, toleranceAfter: slack) { [weak self] _ in DispatchQueue.main.async { self?.seeking = false } }
     }
 }
 
 struct Screen: UIViewRepresentable {
     let player: AVPlayer
+    var floating: Floating?
     final class V: UIView { override class var layerClass: AnyClass { AVPlayerLayer.self }; var l: AVPlayerLayer { layer as! AVPlayerLayer } }
-    func makeUIView(context: Context) -> V { let v = V(); v.l.player = player; v.l.videoGravity = .resizeAspect; v.backgroundColor = .black; return v }
+    func makeUIView(context: Context) -> V { let v = V(); v.l.player = player; v.l.videoGravity = .resizeAspect; v.backgroundColor = .black; floating?.attach(v.l); return v }
     func updateUIView(_ v: V, context: Context) { if v.l.player !== player { v.l.player = player } }
+}
+
+enum Light {
+    /// Lifts the dark parts of a night picture without washing out the lights.
+    static func up(_ i: CIImage) -> CIImage {
+        i.applyingFilter("CIHighlightShadowAdjust", parameters: ["inputShadowAmount": 0.9, "inputHighlightAmount": 0.9]).applyingFilter("CIGammaAdjust", parameters: ["inputPower": 0.62]).applyingFilter("CIColorControls", parameters: ["inputSaturation": 1.08, "inputContrast": 1.04])
+    }
+}
+
+/// Still pictures from anywhere in a drive.
+@MainActor final class Frames {
+    private let hub: Hub
+    private var makers: [(key: String, feed: ClipFeed, maker: AVAssetImageGenerator)] = []
+    init(_ hub: Hub) { self.hub = hub }
+
+    private func maker(_ f: CamFile, full: Bool) async throws -> AVAssetImageGenerator {
+        let key = "\(f.name)\(full)"
+        if let m = makers.first(where: { $0.key == key }) { return m.maker }
+        let r = try await hub.viewer(f, full: full); _ = try await r.index()
+        if let m = makers.first(where: { $0.key == key }) { return m.maker }
+        let feed = ClipFeed(r, name: f.name), g = AVAssetImageGenerator(asset: feed.asset)
+        g.appliesPreferredTrackTransform = true
+        makers.append((key, feed, g)); if makers.count > 4 { makers.removeFirst().feed.stop() }
+        return g
+    }
+    /// Quick pictures land on the nearest whole frame. Exact ones are the very frame.
+    func image(_ f: CamFile, at t: TimeInterval, width: CGFloat, full: Bool, exact: Bool = false) async -> UIImage? {
+        guard let g = try? await maker(f, full: full) else { return nil }
+        g.maximumSize = CGSize(width: width, height: width)
+        let slack = exact ? CMTime.zero : CMTime(seconds: 2, preferredTimescale: 600)
+        g.requestedTimeToleranceBefore = slack; g.requestedTimeToleranceAfter = slack
+        return (try? await g.image(at: CMTime(seconds: max(0, t), preferredTimescale: 600)).image).map { UIImage(cgImage: $0) }
+    }
+    func image(_ d: Drive, _ side: Side, _ t: TimeInterval, width: CGFloat, full: Bool = false, exact: Bool = false) async -> UIImage? {
+        let p = d.locate(t); guard let f = d.shots[p.index].file(side) else { return nil }
+        return await image(f, at: p.offset - d.shots[p.index].lag(side), width: width, full: full, exact: exact)
+    }
+    func stop() { makers.forEach { $0.feed.stop() }; makers = [] }
 }
 
 /// Still pictures for the cutter.
@@ -221,7 +309,7 @@ struct Screen: UIViewRepresentable {
     @Published private(set) var frames: [Int: UIImage] = [:]
     private var task: Task<Void, Never>?
     private var key = ""
-    func load(_ drive: Drive, side: Side, times: [TimeInterval], hub: Hub) {
+    func load(_ drive: Drive, side: Side, times: [TimeInterval], from: Frames) {
         let k = "\(side.rawValue)\(Int(times.first ?? 0))"
         guard k != key else { return }
         key = k; task?.cancel(); frames = [:]
@@ -229,15 +317,47 @@ struct Screen: UIViewRepresentable {
             try? await Task.sleep(nanoseconds: 700_000_000)
             for (n, t) in times.enumerated() where t >= 0 && t < drive.length {
                 guard !Task.isCancelled else { return }
-                let p = drive.locate(t)
-                guard let f = drive.shots[p.index].file(side), let r = try? await hub.reader(f), (try? await r.index()) != nil else { continue }
-                let feed = ClipFeed(r, name: f.name), g = AVAssetImageGenerator(asset: feed.asset)
-                g.maximumSize = CGSize(width: 240, height: 240)
-                g.requestedTimeToleranceBefore = CMTime(seconds: 2, preferredTimescale: 600); g.requestedTimeToleranceAfter = CMTime(seconds: 2, preferredTimescale: 600)
-                if let i = try? await g.image(at: CMTime(seconds: p.offset, preferredTimescale: 600)).image, !Task.isCancelled { frames[n] = UIImage(cgImage: i) }
-                feed.stop()
+                if let i = await from.image(drive, side, t, width: 240), !Task.isCancelled { frames[n] = i }
             }
         }
     }
     func stop() { task?.cancel(); key = "" }
+}
+
+/// Picture in picture for the drive player.
+@MainActor final class Floating: ObservableObject {
+    private var c: AVPictureInPictureController?
+    func attach(_ l: AVPlayerLayer) { if c?.playerLayer !== l, AVPictureInPictureController.isPictureInPictureSupported() { c = AVPictureInPictureController(playerLayer: l) } }
+    var possible: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
+    func start() { c?.startPictureInPicture() }
+}
+
+/// Pinch to zoom, drag to look around, double tap to go back.
+struct Zoomable<Content: View>: View {
+    @Binding var zoomed: Bool
+    var tap: () -> Void = {}
+    @ViewBuilder var content: () -> Content
+    @State private var scale: CGFloat = 1
+    @State private var held: CGFloat = 1
+    @State private var move = CGSize.zero
+    @State private var heldMove = CGSize.zero
+    var body: some View {
+        GeometryReader { g in
+            content().frame(width: g.size.width, height: g.size.height).scaleEffect(scale).offset(move)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { withAnimation(.easeOut(duration: 0.2)) { scale == 1 ? set(2.5, .zero, g.size) : set(1, .zero, g.size) } }
+                .onTapGesture { tap() }
+                .gesture(MagnificationGesture().onChanged { set(held * $0, heldMove, g.size, hold: false) }.onEnded { _ in set(scale, move, g.size) })
+                .simultaneousGesture(DragGesture(minimumDistance: scale > 1 ? 4 : 10_000).onChanged { v in set(scale, CGSize(width: heldMove.width + v.translation.width, height: heldMove.height + v.translation.height), g.size, hold: false) }.onEnded { _ in set(scale, move, g.size) })
+        }.clipped()
+        .onAppear { if Launch.value("-zoom") != nil { scale = 3; held = 3; zoomed = true } }
+        .accessibilityAction(named: "Zoom in") { scale = min(8, scale * 1.5); held = scale; zoomed = true }.accessibilityAction(named: "Zoom out") { scale = 1; held = 1; move = .zero; heldMove = .zero; zoomed = false }
+    }
+    private func set(_ s: CGFloat, _ m: CGSize, _ size: CGSize, hold: Bool = true) {
+        scale = max(1, min(8, s))
+        let x = size.width * (scale - 1) / 2, y = size.height * (scale - 1) / 2
+        move = CGSize(width: max(-x, min(x, m.width)), height: max(-y, min(y, m.height)))
+        if hold { held = scale; heldMove = move }
+        if zoomed != (scale > 1) { zoomed = scale > 1 }
+    }
 }

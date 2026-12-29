@@ -3,16 +3,23 @@ import Security
 import SwiftUI
 
 enum Vault {
-    private static let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "uk.co.jzmxl.dashcam", kSecAttrAccount as String: "camera"]
-    static func read() -> String {
-        var q = base; q[kSecReturnData as String] = true
+    private static func base(_ k: String) -> [String: Any] { [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "uk.co.jzmxl.dashcam", kSecAttrAccount as String: k] }
+    static func read(_ k: String = "camera") -> String {
+        #if DEBUG
+        // Unsigned simulator builds have no Keychain.
+        if Launch.value("-camera") != nil { return UserDefaults.standard.string(forKey: "vault." + k) ?? "" }
+        #endif
+        var q = base(k); q[kSecReturnData as String] = true
         var out: AnyObject?
         return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess ? (out as? Data).map { String(decoding: $0, as: UTF8.self) } ?? "" : ""
     }
-    static func write(_ s: String) {
-        SecItemDelete(base as CFDictionary)
+    static func write(_ s: String, _ k: String = "camera") {
+        #if DEBUG
+        if Launch.value("-camera") != nil { UserDefaults.standard.set(s, forKey: "vault." + k); return }
+        #endif
+        SecItemDelete(base(k) as CFDictionary)
         guard !s.isEmpty else { return }
-        var q = base; q[kSecValueData as String] = Data(s.utf8); q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        var q = base(k); q[kSecValueData as String] = Data(s.utf8); q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(q as CFDictionary, nil)
     }
 }
@@ -27,6 +34,14 @@ enum Vault {
     @Published private(set) var card: Camera.Card?
     @Published var problem: String?
     @Published private(set) var fastMode = false
+    /// Something about the camera worth interrupting for, such as recording having stopped.
+    @Published private(set) var alarm: String?
+    /// Whether this camera keeps small copies that play at once. Nil until one has been looked for.
+    @Published private(set) var previews: Bool?
+    /// Told about the card's contents after each look.
+    var onList: ((Library) -> Void)?
+    private var previewMisses = 0
+    private var lastHealth = Date.distantPast
     @Published private var seen: Set<String>
     @Published private var hidden: Set<String>
 
@@ -52,7 +67,7 @@ enum Vault {
         seen = Set(store.stringArray(forKey: "seen") ?? []); hidden = Set(store.stringArray(forKey: "hidden") ?? [])
         #if DEBUG
         if let a = Launch.value("-camera")?.split(separator: ":"), a.count == 3 {
-            camera = Camera(host: String(a[0]), httpPort: Int(a[1])!, rtspPort: Int(a[2])!, token: UserDefaults.standard.string(forKey: "demoKey") ?? "") { UserDefaults.standard.set($0, forKey: "demoKey") }
+            camera = Camera(host: String(a[0]), httpPort: Int(a[1])!, rtspPort: Int(a[2])!, token: Vault.read()) { Vault.write($0) }
         } else { camera = Camera(token: Vault.read()) { Vault.write($0) } }
         #else
         camera = Camera(token: Vault.read()) { Vault.write($0) }
@@ -84,7 +99,23 @@ enum Vault {
             misses += 1
             if misses > 1 || link != .ready { link = .away }
         }
+        if link == .ready, Date().timeIntervalSince(lastHealth) > 30 { lastHealth = Date(); await health() }
         let s = await traffic.speed(); if abs(s - speed) > 50_000 || s == 0 { speed = s }
+    }
+
+    private func health() async {
+        card = await camera.card() ?? card
+        let going = await camera.isRecording()
+        if let c = card, c.trouble { alarm = "The camera reports a problem with its memory card (\(c.state)). It may not be recording." }
+        else if going == false, !fastMode { alarm = "The camera says it isn't recording." }
+        else { alarm = nil }
+    }
+    func syncClock() async throws { try await camera.syncClock(); clock = await camera.clockOffset() }
+    var clockError: TimeInterval { clock }
+
+    func delete(_ files: [CamFile]) async {
+        do { for f in files { try await camera.delete(f) }; problem = nil } catch { problem = "The camera didn't delete it. \(error.localizedDescription)" }
+        await refresh()
     }
 
     func pair() {
@@ -105,7 +136,7 @@ enum Vault {
         do {
             let first = library.drives.isEmpty
             let f = try await camera.files { part in if first { Task { @MainActor in if self.library.drives.isEmpty { self.library = Library(files: part) } } } }
-            library = Library(files: f); listed = Date(); problem = nil
+            library = Library(files: f); listed = Date(); problem = nil; onList?(library)
             try? JSONEncoder().encode(f).write(to: Self.index)
         } catch is CancellationError {} catch { problem = error.localizedDescription }
     }
@@ -116,6 +147,22 @@ enum Vault {
         let c = camera
         let r = try ClipReader(folder: Self.blocks, name: f.name, size: size, traffic: traffic) { try await c.bytes(f.path, $0).data }
         if readers.count > 24 { readers.removeAll() }
+        readers[key] = r
+        return r
+    }
+
+    /// For watching: the camera's small copy when it keeps one, otherwise the full recording.
+    func viewer(_ f: CamFile, full: Bool = false) async throws -> ClipReader {
+        if full || previews == false { return try await reader(f) }
+        let key = "small.\(f.name)"
+        if let r = readers[key] { return r }
+        guard let size = await camera.previewSize(f) else {
+            previewMisses += 1
+            if previews == nil, previewMisses >= 3, link == .ready { previews = false }
+            return try await reader(f)
+        }
+        previews = true
+        let c = camera, r = try ClipReader(folder: Self.blocks, name: key, size: size, traffic: traffic) { try await c.bytes(f.previewPath, $0).data }
         readers[key] = r
         return r
     }

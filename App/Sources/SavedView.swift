@@ -5,27 +5,64 @@ import SwiftUI
 struct SavedView: View {
     @EnvironmentObject private var hub: Hub
     @EnvironmentObject private var saver: Saver
-    @State private var watching: URL?
+    @EnvironmentObject private var backup: Backup
+    @State private var sheet: Sheet?
     @State private var removing: SaveJob?
+    @State private var picking = false
+    @State private var picked: Set<UUID> = []
+    private enum Sheet: Identifiable {
+        case watch(URL), edit([SaveJob]), evidence([SaveJob])
+        var id: String { switch self { case .watch(let u): return u.path; case .edit(let j): return "edit\(j.map(\.id))"; case .evidence(let j): return "pack\(j.map(\.id))" } }
+    }
+    private var chosen: [SaveJob] { saver.kept.filter { picked.contains($0.id) } }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
-                Text(saver.running.isEmpty ? "Saved" : "Transfers").font(.head(36)).padding(.top, 12).accessibilityAddTraits(.isHeader)
-                if !saver.running.isEmpty { meter }
+                HStack(alignment: .firstTextBaseline) {
+                    Text(saver.running.isEmpty ? "Saved" : "Transfers").font(.head(36)).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if saver.kept.count > 1 { Button(picking ? "Cancel" : "Select") { picking.toggle(); picked = [] }.frame(minHeight: 44) }
+                }.padding(.top, 12)
+                if saver.running.contains(where: { $0.state == .saving }) || saver.paused { meter }
                 ForEach(saver.active) { going($0) }
+                if let n = backup.now { HStack(spacing: 12) { ProgressView(); Text("Backing up \(n)").foregroundStyle(Color.soft) } }
+                else if let p = backup.problem { Banner(icon: "externaldrive.badge.exclamationmark", text: "NAS backup: \(p)") }
                 let done = saver.jobs.filter(\.isDone)
                 if !done.isEmpty, !saver.active.isEmpty { Text("Saved").font(.head(24)).padding(.top, 14) }
                 ForEach(done) { finished($0) }
                 if saver.jobs.isEmpty { Text("Clips you save appear here and in the Files app, and play without the camera.").foregroundStyle(Color.soft).multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(40) }
             }.padding(.horizontal, 20).padding(.bottom, 24)
         }.background(Color.night)
-        .fullScreenCover(item: Binding(get: { watching.map(Named.init) }, set: { watching = $0?.url })) { Watch(url: $0.url) }
+        .safeAreaInset(edge: .bottom) { if picking { bar } }
+        .fullScreenCover(item: $sheet) { s in
+            switch s {
+            case .watch(let u): Watch(url: u)
+            case .edit(let j): EditScreen(jobs: j).shared(Engine.shared)
+            case .evidence(let j): EvidenceScreen(jobs: j).shared(Engine.shared)
+            }
+        }
         .confirmationDialog("Delete this saved clip?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
             Button("Delete from this app", role: .destructive) { if let j = removing { withAnimation { saver.remove(j) } }; removing = nil }
-        } message: { Text("The recording on the camera and any copy in Photos stay.") }
+        } message: { Text("The recording on the camera and any copy in Photos or on your NAS stay.") }
+        #if DEBUG
+        .task {
+            let want = Launch.value("-screen") ?? ""
+            guard ["edit", "evidence", "join"].contains(want) else { return }
+            while saver.kept.isEmpty { try? await Task.sleep(nanoseconds: 200_000_000) }
+            let front = saver.kept.filter { $0.side == .front && $0.edited != true }
+            if want == "join" { sheet = .edit(Array(front.prefix(2))) } else if let f = front.first(where: { saver.partner(of: $0) != nil }) ?? front.first { sheet = want == "edit" ? .edit([f]) : .evidence([f]) }
+        }
+        #endif
     }
-    private struct Named: Identifiable { let url: URL; var id: String { url.path } }
 
+    private var bar: some View {
+        HStack(spacing: 10) {
+            Button("Join") { sheet = .edit(chosen); picking = false }.buttonStyle(Pill(wide: true)).disabled(picked.count < 2 || Set(chosen.map(\.side)).count > 1)
+            Button("Evidence") { sheet = .evidence(chosen); picking = false }.buttonStyle(Pill(wide: true)).disabled(picked.isEmpty)
+            ShareLink(items: chosen.compactMap(\.url)) { Text("Share") }.buttonStyle(Pill(fill: .sky, ink: .ink, wide: true)).disabled(picked.isEmpty)
+        }.padding(.horizontal, 20).padding(.vertical, 10).background(Color.panel)
+    }
     private var meter: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -34,23 +71,31 @@ struct SavedView: View {
                 Button(saver.paused ? "Resume" : "Pause") { saver.paused.toggle() }.buttonStyle(Pill())
             }.accessibilityElement(children: .contain)
             Graph(values: saver.history).frame(height: 70).accessibilityHidden(true)
-            Text(saver.paused ? "Paused" : saver.bytesLeft > 0 ? "\(saver.running.count == 1 ? "1 clip" : "\(saver.running.count) clips") left, about \(Say.long(Double(saver.bytesLeft) / hub.planningSpeed))" : "Getting ready")
+            Text(left)
         }
     }
-    private func title(_ j: SaveJob) -> String { "\(j.title), \(Say.time(j.recorded))" }
+    private var left: String {
+        if saver.paused { return "Paused" }
+        guard saver.bytesLeft > 0 else { return "Getting ready" }
+        return "\(saver.running.count == 1 ? "1 clip" : "\(saver.running.count) clips") left, about \(Say.long(Double(saver.bytesLeft) / hub.planningSpeed))"
+    }
     private func going(_ j: SaveJob) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(alignment: .firstTextBaseline) {
-                Text(title(j)).font(.head(18, .semibold)); Spacer()
+                Text("\(j.title), \(Say.time(j.recorded))").font(.head(18, .semibold)); Spacer()
                 if j.total > 0 { Text(Say.size(j.total)).font(.subheadline).foregroundStyle(Color.soft) }
-                Menu { if j.isFailed { Button("Try again") { saver.retry(j) } }; Button("Remove", role: .destructive) { withAnimation { saver.remove(j) } } } label: { Image(systemName: "ellipsis").foregroundStyle(Color.soft).frame(width: 44, height: 32) }.accessibilityLabel("Options")
+                Menu {
+                    if j.isFailed { Button("Try again") { saver.retry(j) } }
+                    Button("Remove", role: .destructive) { withAnimation { saver.remove(j) } }
+                } label: { Image(systemName: "ellipsis").foregroundStyle(Color.soft).frame(width: 44, height: 32) }.accessibilityLabel("Options")
             }
-            ProgressView(value: j.part).tint(.sky)
+            if j.state == .saving { ProgressView(value: j.part).tint(.sky) }
             Text(line(j)).font(.subheadline).foregroundStyle(j.isFailed ? Color.coral : .soft)
         }.padding(14).background(Color.panel, in: RoundedRectangle(cornerRadius: 16))
     }
+    private func side(_ j: SaveJob) -> String { j.side == .front ? "Front" : "Rear" }
     private func line(_ j: SaveJob) -> String {
-        let side = j.side == .front ? "Front" : "Rear", s = j.seconds > 0 ? "\(side), \(Say.long(j.seconds))" : side
+        let s = j.seconds > 0 ? "\(side(j)), \(Say.long(j.seconds))" : side(j)
         switch j.state {
         case .queued: return "\(s). Next"
         case .saving: return j.total == 0 ? "\(s). Opening" : "\(s). \(Say.long(Double(max(0, j.total - j.got)) / hub.planningSpeed)) left"
@@ -58,31 +103,61 @@ struct SavedView: View {
         case .done: return s
         }
     }
-    @ViewBuilder private func finished(_ j: SaveJob) -> some View {
-        if case .done(let n) = j.state {
-            let u = Saver.url(n)
-            HStack(spacing: 14) {
-                Button { watching = u } label: {
-                    HStack(spacing: 14) {
-                        Picture(file: j.pieces.first?.file).frame(width: 108, height: 62).clipShape(RoundedRectangle(cornerRadius: 10)).overlay { Image(systemName: "play.fill") }
-                        VStack(alignment: .leading, spacing: 2) { Text("\(Say.day(j.recorded)), \(Say.time(j.recorded))").font(.head(18, .semibold)); Text("\(j.side == .front ? "Front" : "Rear"), \(Say.long(j.seconds)), \(Say.size(j.total))").font(.subheadline).foregroundStyle(Color.soft) }
-                        Spacer(minLength: 0)
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                ShareLink(item: u) { Image(systemName: "square.and.arrow.up").frame(width: 40, height: 44) }.accessibilityLabel("Share")
-                Button { removing = j } label: { Image(systemName: "trash").foregroundStyle(Color.soft).frame(width: 32, height: 44) }.accessibilityLabel("Delete")
-            }
+    private func about(_ j: SaveJob) -> String {
+        var p = [j.edited == true ? j.title : side(j), Say.long(j.seconds), Say.size(j.total)]
+        if j.cleared == true { p.append("on your NAS") } else if j.backedUp != nil { p.append("backed up") }
+        return p.joined(separator: ", ")
+    }
+    private func tap(_ j: SaveJob) {
+        if picking { if j.cleared != true { if picked.contains(j.id) { picked.remove(j.id) } else { picked.insert(j.id) } } }
+        else if let u = j.url, j.cleared != true { sheet = .watch(u) }
+    }
+    private func finished(_ j: SaveJob) -> some View {
+        HStack(spacing: 14) {
+            Button { tap(j) } label: {
+                HStack(spacing: 14) {
+                    if picking { Image(systemName: picked.contains(j.id) ? "checkmark.circle.fill" : "circle").font(.title3).foregroundStyle(j.cleared == true ? Color.raised : .sky) }
+                    Picture(file: j.pieces.first?.file).frame(width: 108, height: 62).clipShape(RoundedRectangle(cornerRadius: 10)).overlay { if j.cleared != true { Image(systemName: "play.fill") } }
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) { Text(Say.moment(j.recorded)).font(.head(18, .semibold)); if j.locked == true { Image(systemName: "lock.fill").font(.caption).foregroundStyle(Color.sky).accessibilityLabel("Locked") } }
+                        Text(about(j)).font(.subheadline).foregroundStyle(Color.soft)
+                    }
+                    Spacer(minLength: 0)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if !picking { options(j) }
         }
     }
+    private func options(_ j: SaveJob) -> some View {
+        Menu {
+            if let u = j.url, j.cleared != true {
+                ShareLink(item: u) { Label("Share", systemImage: "square.and.arrow.up") }
+                Button { sheet = .edit([j]) } label: { Label("Edit and share", systemImage: "wand.and.stars") }
+                Button { sheet = .evidence([j]) } label: { Label("Evidence pack", systemImage: "doc.zipper") }
+                Divider()
+                Button { saver.lock(j, j.locked != true) } label: { Label(j.locked == true ? "Unlock" : "Lock so it's never cleared", systemImage: j.locked == true ? "lock.open" : "lock") }
+            }
+            if j.locked != true { Button(role: .destructive) { removing = j } label: { Label("Delete", systemImage: "trash") } }
+        } label: { Image(systemName: "ellipsis").foregroundStyle(Color.soft).frame(width: 44, height: 56).contentShape(Rectangle()) }.accessibilityLabel("Options")
+    }
 }
+
+/// Apple's own player, which brings AirPlay, picture in picture and pinch to zoom.
 struct Watch: View {
     let url: URL
     @Environment(\.dismiss) private var dismiss
-    @State private var player = AVPlayer()
     var body: some View {
-        VideoPlayer(player: player).ignoresSafeArea()
+        Player(url: url).ignoresSafeArea()
             .overlay(alignment: .topTrailing) { Button { dismiss() } label: { RoundIcon(name: "xmark", size: 44) }.padding().accessibilityLabel("Close") }
-            .onAppear { try? AVAudioSession.sharedInstance().setCategory(.playback); player.replaceCurrentItem(with: AVPlayerItem(url: url)); player.play() }.onDisappear { player.pause() }
+    }
+    private struct Player: UIViewControllerRepresentable {
+        let url: URL
+        func makeUIViewController(context: Context) -> AVPlayerViewController {
+            try? AVAudioSession.sharedInstance().setCategory(.playback)
+            let c = AVPlayerViewController(); c.player = AVPlayer(url: url); c.allowsPictureInPicturePlayback = true; c.canStartPictureInPictureAutomaticallyFromInline = true; c.player?.play(); return c
+        }
+        func updateUIViewController(_ c: AVPlayerViewController, context: Context) {}
+        static func dismantleUIViewController(_ c: AVPlayerViewController, coordinator: ()) { c.player?.pause() }
     }
 }
 struct Graph: View {

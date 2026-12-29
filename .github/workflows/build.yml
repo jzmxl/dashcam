@@ -30,9 +30,10 @@ jobs:
           xcodebuild -project Dashcam.xcodeproj -scheme Dashcam -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
             -derivedDataPath dev CURRENT_PROJECT_VERSION=${{ github.run_number }} CODE_SIGNING_ALLOWED=NO "OTHER_SWIFT_FLAGS=$PATIENT" build 2>&1 | grep -E "error:|BUILD" | sort -u | head -80
           cp -R dev/Build/Products/Release-iphoneos/Dashcam.app ../out/Payload/
-          cd ../out && zip -qry Dashcam.ipa Payload && unzip -tq Dashcam.ipa && rm -r Payload
+          test -d ../out/Payload/Dashcam.app/PlugIns/Extras.appex
+          cd ../out && zip -qry Dashcam-Extras.ipa Payload && rm -r Payload/Dashcam.app/PlugIns && zip -qry Dashcam.ipa Payload && unzip -tq Dashcam.ipa && unzip -tq Dashcam-Extras.ipa && rm -r Payload
       - uses: actions/upload-artifact@v4
-        with: { name: ipa, path: out/Dashcam.ipa, retention-days: 7 }
+        with: { name: ipa, path: 'out/*.ipa', retention-days: 7 }
 
   publish:
     needs: [tests, app]
@@ -41,4 +42,4 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: ipa }
       - env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "v1.0-${{ github.run_number }}" Dashcam.ipa -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Dashcam 1.0 (${{ github.run_number }})" --notes "Unsigned .ipa. Sign it with your own certificate to install it."
+        run: gh release create "v2.0-${{ github.run_number }}" Dashcam.ipa Dashcam-Extras.ipa -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Dashcam 2.0 (${{ github.run_number }})" --notes "Dashcam.ipa is the app. Dashcam-Extras.ipa is the same app with a Home Screen widget. Both are unsigned, so sign with your own certificate."
