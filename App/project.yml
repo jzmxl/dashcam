@@ -1,0 +1,41 @@
+name: Dashcam
+options:
+  bundleIdPrefix: uk.co.jzmxl
+  deploymentTarget: { iOS: "16.0" }
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGNING_ALLOWED: "NO"
+packages:
+  DashKit: { path: ../Kit }
+targets:
+  Dashcam:
+    type: application
+    platform: iOS
+    sources: [Sources, Resources]
+    dependencies: [{ package: DashKit }]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: uk.co.jzmxl.dashcam
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Dashcam
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: { UIColorName: Night }
+        UIUserInterfaceStyle: Dark
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        ITSAppUsesNonExemptEncryption: false
+        NSLocalNetworkUsageDescription: Connects to your dashcam to show and save its recordings.
+        NSPhotoLibraryAddUsageDescription: Adds the clips and photos you save to your photo library.
+        NSAppTransportSecurity: { NSAllowsArbitraryLoads: true, NSAllowsLocalNetworking: true }
+        UIBackgroundModes: [audio]
+        BGTaskSchedulerPermittedIdentifiers: [uk.co.jzmxl.dashcam.saving]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true

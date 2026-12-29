@@ -1,0 +1,7 @@
+.build/
+*.xcodeproj
+App/Info.plist
+App/dev/
+App/sim/
+out/
+__pycache__/
