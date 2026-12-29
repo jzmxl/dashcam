@@ -4,13 +4,29 @@ import Photos
 import SwiftUI
 
 struct SaveJob: Codable, Identifiable, Equatable {
-    struct Piece: Codable, Equatable { var file: CamFile, from: TimeInterval, to: TimeInterval }
+    struct Piece: Codable, Equatable {
+        var file: CamFile
+        var from: TimeInterval
+        var to: TimeInterval
+    }
     enum State: Codable, Equatable { case queued, saving, waiting(String), done(String), failed(String) }
-    var id = UUID(), title: String, side: Side, recorded: Date, seconds: TimeInterval
-    var pieces: [Piece] = []
+    var id: UUID
+    var title: String
+    var side: Side
+    var recorded: Date
+    var seconds: TimeInterval
+    var pieces: [Piece]
     /// For "Save last 30 seconds": the moment wanted, before the camera has finished writing it.
     var window: DateInterval?
-    var state = State.queued, got: Int64 = 0, total: Int64 = 0, asked = Date()
+    var state: State
+    var got: Int64
+    var total: Int64
+    var asked: Date
+
+    init(title: String, side: Side, recorded: Date, seconds: TimeInterval, pieces: [Piece] = [], window: DateInterval? = nil) {
+        id = UUID(); self.title = title; self.side = side; self.recorded = recorded; self.seconds = seconds
+        self.pieces = pieces; self.window = window; state = .queued; got = 0; total = 0; asked = Date()
+    }
     var isDone: Bool { if case .done = state { return true }; return false }
     var isFailed: Bool { if case .failed = state { return true }; return false }
     var part: Double { total > 0 ? min(1, Double(got) / Double(total)) : 0 }
