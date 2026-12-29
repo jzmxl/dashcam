@@ -168,35 +168,51 @@ final class Painter: NSObject, AVVideoCompositing {
         let reader = try AVAssetReader(asset: page), o = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
         o.alwaysCopiesSampleData = false; reader.add(o)
         guard reader.startReading() else { throw reader.error ?? CameraError.badReply }
-        let (faces, plates, stamp) = (edit.hideFaces, edit.hidePlates, edit.hideStamp)
         let report: @Sendable (Double) -> Void = { p in Task { @MainActor in self.progress = p } }
-        return try await Task.detached(priority: .userInitiated) {
-            var c = Cover(), next = 0.0, edges: [CGRect] = [], looks = 0
-            while let s = o.copyNextSampleBuffer() {
-                try Task.checkCancellation()
-                let t = CMSampleBufferGetPresentationTimeStamp(s).seconds
-                guard t >= next, let b = CMSampleBufferGetImageBuffer(s) else { continue }
-                next = t + 0.16; looks += 1
-                let f = VNDetectFaceRectanglesRequest(), x = VNRecognizeTextRequest()
-                x.recognitionLevel = plates ? .accurate : .fast; x.usesLanguageCorrection = false; x.minimumTextHeight = 0.006
-                var jobs: [VNRequest] = []; if faces { jobs.append(f) }; if plates || (stamp && looks % 6 == 1) { jobs.append(x) }
-                try? VNImageRequestHandler(cvPixelBuffer: b).perform(jobs)
-                var boxes = faces ? (f.results ?? []).map { $0.boundingBox.insetBy(dx: -$0.boundingBox.width * 0.25, dy: -$0.boundingBox.height * 0.3) } : []
-                for r in x.results ?? [] {
-                    let q = r.boundingBox, words = r.topCandidates(3).map(\.string)
-                    // The camera prints its stamp along the very top or bottom.
-                    if q.maxY < 0.1 || q.minY > 0.9 { if stamp, words.contains(where: { $0.contains(where: \.isNumber) }) { edges.append(q) } }
-                    else if plates, words.contains(where: Plate.maybe) { boxes.append(q.insetBy(dx: -q.width * 0.15, dy: -q.height * 0.4)) }
-                }
-                c.moving.append((t, boxes)); report(t / max(0.1, seconds))
-            }
-            // Seen more than once, so a passing road sign at the edge doesn't count.
-            for group in [edges.filter { $0.maxY < 0.1 }, edges.filter { $0.minY > 0.9 }] where group.count >= 2 {
-                c.fixed.append(group.reduce(group[0]) { $0.union($1) }.insetBy(dx: -0.02, dy: -0.012))
-            }
-            return c
-        }.value
+        let job = Task.detached(priority: .userInitiated) { () throws -> Cover in try Self.scan(o, edit, seconds, report) }
+        return try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
     }
+
+    nonisolated private static func scan(_ o: AVAssetReaderTrackOutput, _ edit: Edit, _ seconds: Double, _ report: @Sendable (Double) -> Void) throws -> Cover {
+        var cover = Cover()
+        var next: Double = 0
+        var looks = 0
+        var bottom: [CGRect] = []
+        var top: [CGRect] = []
+        while let s = o.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            let t: Double = CMSampleBufferGetPresentationTimeStamp(s).seconds
+            guard t >= next, let picture = CMSampleBufferGetImageBuffer(s) else { continue }
+            next = t + 0.16; looks += 1
+            let face = VNDetectFaceRectanglesRequest()
+            let text = VNRecognizeTextRequest()
+            text.recognitionLevel = edit.hidePlates ? .accurate : .fast; text.usesLanguageCorrection = false; text.minimumTextHeight = 0.006
+            var jobs: [VNRequest] = []
+            if edit.hideFaces { jobs.append(face) }
+            if edit.hidePlates || (edit.hideStamp && looks % 6 == 1) { jobs.append(text) }
+            try? VNImageRequestHandler(cvPixelBuffer: picture).perform(jobs)
+            var boxes: [CGRect] = []
+            for f in face.results ?? [] { boxes.append(grow(f.boundingBox, 0.25, 0.3)) }
+            for r in text.results ?? [] {
+                let q = r.boundingBox
+                let words: [String] = r.topCandidates(3).map { $0.string }
+                // The camera prints its stamp along the very top or bottom.
+                if q.maxY < 0.1 || q.minY > 0.9 {
+                    let digits = words.contains { w in w.contains { $0.isNumber } }
+                    if edit.hideStamp, digits { if q.maxY < 0.1 { bottom.append(q) } else { top.append(q) } }
+                } else if edit.hidePlates, words.contains(where: { Plate.maybe($0) }) { boxes.append(grow(q, 0.15, 0.4)) }
+            }
+            cover.moving.append((t: t, boxes: boxes)); report(t / max(0.1, seconds))
+        }
+        // Seen more than once, so a passing road sign at the edge doesn't count.
+        for group in [bottom, top] where group.count >= 2 {
+            var all = group[0]
+            for g in group { all = all.union(g) }
+            cover.fixed.append(all.insetBy(dx: -0.02, dy: -0.012))
+        }
+        return cover
+    }
+    nonisolated private static func grow(_ r: CGRect, _ x: CGFloat, _ y: CGFloat) -> CGRect { r.insetBy(dx: -r.width * x, dy: -r.height * y) }
 
     /// A few seconds that sum up a whole drive, made from whole frames only.
     func timeLapse(_ d: Drive, side: Side, frames: Frames) async throws -> (url: URL, seconds: Double) {

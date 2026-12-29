@@ -22,7 +22,7 @@ import SwiftUI
             for j in jobs {
                 guard let u = j.url else { continue }
                 try fm.copyItem(at: u, to: dir.appendingPathComponent(u.lastPathComponent))
-                let print = try await Task.detached { try Self.fingerprint(u) }.value
+                let print = try await Task.detached { () throws -> String in try Self.fingerprint(u) }.value
                 rows.append((u.lastPathComponent, j.side == .front ? "Front" : "Rear", j.recorded, j.seconds, print, j.edited == true))
             }
             step = "Taking stills"
@@ -41,10 +41,12 @@ import SwiftUI
             try Self.page(rows, stills, form, fix).write(to: dir.appendingPathComponent("Summary.pdf"))
             step = "Packing"
             let zip = top.appendingPathComponent(name + ".zip")
-            try await Task.detached {
-                var e: NSError?, inner: Error?
+            try await Task.detached { () throws -> Void in
+                var e: NSError?
+                var inner: Error?
                 NSFileCoordinator().coordinate(readingItemAt: dir, options: .forUploading, error: &e) { z in do { try FileManager.default.moveItem(at: z, to: zip) } catch { inner = error } }
-                if let e = e ?? inner as NSError? { throw e }
+                if let e = e { throw e }
+                if let i = inner { throw i }
             }.value
             pack = zip
         } catch { problem = error.localizedDescription }

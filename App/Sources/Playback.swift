@@ -123,9 +123,17 @@ final class ClipFeed: NSObject, AVAssetResourceLoaderDelegate {
     func startSkim(_ frames: Frames, step: TimeInterval = 4) {
         pause(); skim?.cancel()
         skim = Task {
-            var t = position, ready: [(TimeInterval, Task<UIImage?, Never>)] = []
-            func want() { while ready.count < 4, t < drive.length { let at = t; ready.append((at, Task { await frames.image(drive, side, at, width: 1280, full: full) })); t += step
-                if skipStops, let s = stops.first(where: { $0.contains(drive.start.addingTimeInterval(t)) }) { t = s.end.timeIntervalSince(drive.start) + 1 } } }
+            var t = position
+            var ready: [(TimeInterval, Task<UIImage?, Never>)] = []
+            @MainActor func want() {
+                while ready.count < 4, t < drive.length {
+                    let at = t, side = side, full = full
+                    ready.append((at, Task { @MainActor in await frames.image(drive, side, at, width: 1280, full: full) }))
+                    t += step
+                    let moment = drive.start.addingTimeInterval(t)
+                    if skipStops, let s = stops.first(where: { $0.contains(moment) }) { t = s.end.timeIntervalSince(drive.start) + 1 }
+                }
+            }
             want()
             while !ready.isEmpty, !Task.isCancelled {
                 let (at, job) = ready.removeFirst(); want()
