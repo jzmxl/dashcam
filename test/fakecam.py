@@ -1,7 +1,7 @@
 """A pretend A810 for testing. Usage: fakecam.py FOOTAGE [--speed MB/s] [--drop]
 Copies what's known of the real one: signed requests, button pairing, 100-per-page lists, slow Wi-Fi, one live view at a time that
 only plays at the address it hands out."""
-import argparse, datetime as dt, hashlib, json, os, random, re, socket, threading, time
+import argparse, datetime as dt, hashlib, itertools, json, os, random, re, socket, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 ap = argparse.ArgumentParser(); ap.add_argument('footage'); ap.add_argument('--port', type=int, default=8099); ap.add_argument('--rtsp', type=int, default=8554)
@@ -25,7 +25,7 @@ T = lambda days, h, m, s=0: day - dt.timedelta(days=days) + dt.timedelta(hours=h
 drive(T(3, 13, 45), 52, 100); drive(T(2, 8, 9), 31, 200); drive(T(2, 17, 20), 34, 300); drive(T(1, 8, 12), 29, 400)
 clip('EV', T(1, 8, 26, 4), 'event', 900); clip('EV', T(2, 17, 41, 10), 'event', 901, 1); clip('PA', T(1, 2, 47, 5), 'park', 902); clip('PA', T(2, 21, 14, 30), 'park', 903)
 newest = now - dt.timedelta(seconds=20); drive(newest - dt.timedelta(minutes=6), 7, 500)
-growing = threading.Lock(); count = [507]
+drops = itertools.count(); growing = threading.Lock(); count = [507]
 def grow():
     global newest
     with growing:
@@ -103,7 +103,7 @@ class H(BaseHTTPRequestHandler):
         self.send_response(206 if r else 200); self.send_header('Content-Type', 'video/mp4'); self.send_header('Content-Length', len(body))
         if r: self.send_header('Content-Range', f'bytes {a}-{b}/{len(data)}')
         self.end_headers()
-        if A.drop and random.random() < .25: self.wfile.write(body[:len(body) // 2]); self.wfile.flush(); self.connection.shutdown(socket.SHUT_RDWR); return
+        if A.drop and next(drops) % 4 == 3: self.wfile.write(body[:len(body) // 2]); self.wfile.flush(); self.connection.shutdown(socket.SHUT_RDWR); return
         for i in range(0, len(body), 32768): pace(len(body[i:i + 32768])); self.wfile.write(body[i:i + 32768]); S['sent'] += len(body[i:i + 32768])
 
 def nals(b): return [x.rstrip(b'\0') for x in re.split(b'\0\0\1', b)[1:] if x]

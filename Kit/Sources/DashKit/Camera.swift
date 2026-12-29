@@ -67,17 +67,20 @@ public actor Camera {
         }
     }
 
+    /// For small things: tries again when this Wi-Fi drops one, but doesn't linger when the camera has gone.
+    private nonisolated func sturdy(_ path: String, timeout: TimeInterval) async throws -> (Data, HTTPURLResponse) {
+        var tries = 0
+        while true {
+            let began = Date()
+            do { return try await get(path, timeout: timeout) }
+            catch CameraError.unreachable where tries < 3 && -began.timeIntervalSinceNow < 3 { tries += 1; try await Task.sleep(nanoseconds: 250_000_000) }
+        }
+    }
+
     // MARK: Requests
 
     private func raw(_ cgi: String, _ query: String, timeout: TimeInterval = 6) async throws -> Reply {
-        // Short requests are safe to repeat, and this Wi-Fi drops the odd one.
-        var tries = 0, got: (Data, HTTPURLResponse)?
-        while got == nil {
-            let began = Date()
-            do { got = try await get("/cgi-bin/\(cgi)\(query)", timeout: timeout) }
-            catch CameraError.unreachable where tries < 2 && -began.timeIntervalSinceNow < 2 { tries += 1; try await Task.sleep(nanoseconds: 250_000_000) }
-        }
-        let (d, h) = got!
+        let (d, h) = try await sturdy("/cgi-bin/\(cgi)\(query)", timeout: timeout)
         guard h.statusCode == 200 else { throw h.statusCode == 404 ? CameraError.notSupported : CameraError.badReply }
         return Reply(String(decoding: d, as: UTF8.self))
     }
@@ -183,9 +186,7 @@ public actor Camera {
     }
 
     public nonisolated func thumbnail(_ f: CamFile) async throws -> Data {
-        var got = try? await get(f.thumbnailPath)
-        if got == nil { got = try await get(f.thumbnailPath) }
-        let (d, h) = got!
+        let (d, h) = try await sturdy(f.thumbnailPath, timeout: 8)
         guard h.statusCode == 200, d.starts(with: [0xff, 0xd8]) else { throw CameraError.notSupported }
         return d
     }
@@ -228,7 +229,7 @@ public actor Camera {
         for _ in 0..<8 {
             try await Task.sleep(nanoseconds: 700_000_000)
             if let new = try await photos().filter({ !before.contains($0) }).max() {
-                let (d, h) = try await get(new, timeout: 15)
+                let (d, h) = try await sturdy(new, timeout: 15)
                 if h.statusCode == 200, d.count > 1000 { return d }
             }
         }
