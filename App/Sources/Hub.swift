@@ -30,12 +30,17 @@ enum Vault {
     @Published private var seen: Set<String>
     @Published private var hidden: Set<String>
 
-    let camera: Camera, traffic = Traffic()
+    let camera: Camera
+    let traffic = Traffic()
     private var readers: [String: ClipReader] = [:]
     private var loop: Task<Void, Never>?, pairing: Task<Void, Never>?
-    private var clock: TimeInterval = 0, misses = 0, listed = Date.distantPast
+    private var clock: TimeInterval = 0
+    private var misses = 0
+    private var listed = Date.distantPast
     static let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-    static let blocks = caches.appendingPathComponent("Blocks"), thumbs = caches.appendingPathComponent("Thumbs"), index = caches.appendingPathComponent("list.json")
+    static let blocks = caches.appendingPathComponent("Blocks")
+    static let thumbs = caches.appendingPathComponent("Thumbs")
+    static let index = caches.appendingPathComponent("list.json")
     private let store = UserDefaults.standard
 
     /// Speed to plan with: what was last measured, or this camera's usual 3 MB/s.

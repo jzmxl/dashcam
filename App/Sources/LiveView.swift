@@ -7,7 +7,9 @@ import SwiftUI
 final class LiveSurface: UIView {
     override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
     var display: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer }
-    private var format: CMVideoFormatDescription?, sets: [Data] = [], waitingForKey = true
+    private var format: CMVideoFormatDescription?
+    private var sets: [Data] = []
+    private var waitingForKey = true
 
     func reset() { format = nil; sets = []; waitingForKey = true; display.flushAndRemoveImage() }
     /// Returns true when a picture was handed to the screen.

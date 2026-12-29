@@ -5,7 +5,10 @@ public func md5Hex(_ text: String) -> String {
     let s: [UInt32] = [7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
                        4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21]
     let k = (0..<64).map { UInt32(truncatingIfNeeded: Int64(abs(sin(Double($0 + 1))) * 4294967296.0)) }
-    var a0: UInt32 = 0x67452301, b0: UInt32 = 0xefcdab89, c0: UInt32 = 0x98badcfe, d0: UInt32 = 0x10325476
+    var a0: UInt32 = 0x67452301
+    var b0: UInt32 = 0xefcdab89
+    var c0: UInt32 = 0x98badcfe
+    var d0: UInt32 = 0x10325476
     var msg = Array(text.utf8)
     let bits = UInt64(msg.count) * 8
     msg.append(0x80)

@@ -3,7 +3,12 @@ import SwiftUI
 
 /// Tests what this particular camera can do and writes it down plainly.
 @MainActor final class Checkup: ObservableObject {
-    struct Line: Identifiable { let id = UUID(), name: String, result: String, good: Bool? }
+    struct Line: Identifiable {
+        let id = UUID()
+        let name: String
+        let result: String
+        let good: Bool?
+    }
     @Published private(set) var lines: [Line] = []
     @Published private(set) var busy: String?
     var report: String { "Dashcam app check \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] ?? "") on iOS \(UIDevice.current.systemVersion)\n" + lines.map { "\($0.good == false ? "✗" : "✓") \($0.name): \($0.result)" }.joined(separator: "\n") }

@@ -15,7 +15,10 @@ extension Font {
 }
 
 struct Pill: ButtonStyle {
-    var fill = Color.raised, ink = Color.white, height: CGFloat = 48, wide = false
+    var fill = Color.raised
+    var ink = Color.white
+    var height: CGFloat = 48
+    var wide = false
     @Environment(\.isEnabled) private var on
     func makeBody(configuration c: Configuration) -> some View {
         c.label.font(.body.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8).foregroundStyle(ink)
@@ -24,7 +27,10 @@ struct Pill: ButtonStyle {
     }
 }
 struct RoundIcon: View {
-    let name: String; var size: CGFloat = 48, fill = Color.raised, ink = Color.white
+    let name: String
+    var size: CGFloat = 48
+    var fill = Color.raised
+    var ink = Color.white
     var body: some View { Image(systemName: name).font(.system(size: size * 0.38, weight: .bold)).foregroundStyle(ink).frame(width: size, height: size).background(fill, in: Circle()) }
 }
 struct Banner: View {
@@ -45,7 +51,11 @@ enum Say {
         return n < 5400 ? "\(n / 60) min" : "\(n / 3600) h \(n % 3600 / 60) min"
     }
     private static func f(_ t: String) -> DateFormatter { let d = DateFormatter(); d.locale = Locale(identifier: "en_GB"); d.dateFormat = t; return d }
-    private static let hm = f("HH:mm"), hms = f("HH:mm:ss"), week = f("EEEE"), date = f("d MMM"), stamp = f("yyyy-MM-dd HH.mm.ss")
+    private static let hm = f("HH:mm")
+    private static let hms = f("HH:mm:ss")
+    private static let week = f("EEEE")
+    private static let date = f("d MMM")
+    private static let stamp = f("yyyy-MM-dd HH.mm.ss")
     static func time(_ d: Date) -> String { hm.string(from: d) }
     static func clock(_ d: Date) -> String { hms.string(from: d) }
     static func fileName(_ d: Date) -> String { stamp.string(from: d) }

@@ -49,9 +49,18 @@ final class ClipFeed: NSObject, AVAssetResourceLoaderDelegate {
     @Published private(set) var problem: String?
     @Published private(set) var side = Side.front
     @Published var rate: Float = 1 { didSet { if playing { player.rate = rate } } }
-    let drive: Drive, player = AVPlayer()
+    let drive: Drive
+    let player = AVPlayer()
     private let hub: Hub
-    private var index = -1, feed: ClipFeed?, next: (Int, Side, ClipFeed)?, watch: Any?, loading: Task<Void, Never>?, bag: [NSObjectProtocol] = [], seeking = false, preparing: String?, kvo: [NSKeyValueObservation] = []
+    private var index = -1
+    private var feed: ClipFeed?
+    private var next: (Int, Side, ClipFeed)?
+    private var watch: Any?
+    private var loading: Task<Void, Never>?
+    private var bag: [NSObjectProtocol] = []
+    private var seeking = false
+    private var preparing: String?
+    private var kvo: [NSKeyValueObservation] = []
 
     init(_ drive: Drive, hub: Hub) {
         self.drive = drive; self.hub = hub
@@ -149,7 +158,10 @@ final class ClipFeed: NSObject, AVAssetResourceLoaderDelegate {
     @Published var slow = false { didSet { if playing { play() } } }
     let shot: Shot, players: [Side: AVPlayer]
     private let hub: Hub
-    private var feeds: [ClipFeed] = [], watch: Any?, seeking = false, task: Task<Void, Never>?
+    private var feeds: [ClipFeed] = []
+    private var watch: Any?
+    private var seeking = false
+    private var task: Task<Void, Never>?
     private var lead: AVPlayer { players[shot.front == nil ? .rear : .front]! }
 
     init(_ shot: Shot, hub: Hub) {
@@ -207,7 +219,8 @@ struct Screen: UIViewRepresentable {
 /// Still pictures for the cutter.
 @MainActor final class Strip: ObservableObject {
     @Published private(set) var frames: [Int: UIImage] = [:]
-    private var task: Task<Void, Never>?, key = ""
+    private var task: Task<Void, Never>?
+    private var key = ""
     func load(_ drive: Drive, side: Side, times: [TimeInterval], hub: Hub) {
         let k = "\(side.rawValue)\(Int(times.first ?? 0))"
         guard k != key else { return }

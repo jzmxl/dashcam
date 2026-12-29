@@ -41,7 +41,12 @@ struct LiveDescription: Equatable {
 /// Puts video back together from the network packets.
 struct Depacketizer {
     let codec: VideoCodec
-    private var parts: [Data] = [], piece: Data?, stamp: UInt32?, sets: [Int: Data] = [:], broken = false, lastSeq: UInt16?
+    private var parts: [Data] = []
+    private var piece: Data?
+    private var stamp: UInt32?
+    private var sets: [Int: Data] = [:]
+    private var broken = false
+    private var lastSeq: UInt16?
     init(codec: VideoCodec, sets: [Data]) { self.codec = codec; for s in sets { note(s) } }
 
     private func type(_ n: Data) -> Int { codec == .h264 ? Int(n.first ?? 0) & 0x1f : (Int(n.first ?? 0) >> 1) & 0x3f }
@@ -109,8 +114,10 @@ public final class LiveStream: @unchecked Sendable {
     private var fd: Int32 = -1
     private let lock = NSLock()
     private var stopped = false
-    private var inbox: [UInt8] = [], at = 0
-    private var cseq = 0, session = ""
+    private var inbox: [UInt8] = []
+    private var at = 0
+    private var cseq = 0
+    private var session = ""
 
     public init(host: String, port: Int = 554, path: String = "/livestream/12") { self.host = host; self.port = port; self.path = path }
 

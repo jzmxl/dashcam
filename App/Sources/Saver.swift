@@ -41,7 +41,10 @@ struct SaveJob: Codable, Identifiable, Equatable {
     private static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("saves.json")
     static let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Saved")
     private let hub: Hub
-    private var task: Task<Void, Never>?, grace = UIBackgroundTaskIdentifier.invalid, onDone: [() -> Void] = [], progress: Progress?
+    private var task: Task<Void, Never>?
+    private var grace = UIBackgroundTaskIdentifier.invalid
+    private var onDone: [() -> Void] = []
+    private var progress: Progress?
 
     init(hub: Hub) {
         self.hub = hub
