@@ -134,7 +134,7 @@ struct EvidenceScreen: View {
             }
             .task {
                 guard let j = all.first else { return }
-                fix = routes.place(j.recorded.addingTimeInterval(j.seconds / 2), hub.library.drives)
+                fix = await routes.find(j.recorded.addingTimeInterval(j.seconds / 2), hub.library.drives)
                 if let f = fix, form.place.isEmpty, let n = await Routes.name(f), form.place.isEmpty { form.place = n }
                 #if DEBUG
                 if Launch.value("-screen") == "evidence" {

@@ -59,7 +59,8 @@ jobs:
           show -screen live -last yes; sleep 20; shot 15live
           show -screen saved ; sleep 70; shot 16saving
           show -screen edit ; sleep 15; shot 17edit
-          show -screen edit -make yes; sleep 150; shot 18edited
+          show -screen edit -make yes; sleep 170; shot 18edited
+          show -screen edit -make stacked; sleep 90; shot 18stacked
           show -screen evidence $H; sleep 40; shot 19evidence
           show -screen join -make yes; sleep 60; shot 20join
           show -screen drive -at 100 -do lapse $H; sleep 90; shot 21lapse
@@ -71,7 +72,7 @@ jobs:
           show -screen check ; sleep 80; shot 27check
           xcrun simctl ui "$ID" content_size accessibility-large; show -screen drive -at 838 -still yes $H; sleep 25; shot 28bigtext; show -screen edit; sleep 15; shot 29bigedit; xcrun simctl ui "$ID" content_size large
           D=$(xcrun simctl get_app_container "$ID" $A data)
-          { ls -la "$D/Documents/Saved"; find /tmp/fakenas -type f -exec ls -la {} +; cat "$D/Documents/Saved/check.txt"; cat "$D/Library/Application Support/Journal/seen.json"; echo; curl -s http://127.0.0.1:8099/stats | sed 's/"token": "[^"]*"//;s/"pending": "[^"]*"//'; echo; ls ~/Library/Logs/DiagnosticReports | grep -i dashcam; } > out/files.txt || true
+          { ls -la "$D/Documents/Saved"; find /tmp/fakenas -type f -exec ls -la {} +; cat "$D/Documents/Saved/check.txt"; cat "$D/Documents/Saved/edit-error.txt"; cat "$D/Library/Application Support/Journal/seen.json"; echo; curl -s http://127.0.0.1:8099/stats | sed 's/"token": "[^"]*"//;s/"pending": "[^"]*"//'; echo; ls ~/Library/Logs/DiagnosticReports | grep -i dashcam; } > out/files.txt || true
           for f in $(ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i dashcam | head -3); do cp ~/Library/Logs/DiagnosticReports/$f out/crash-$f.txt; done || true
           cp "$D"/Documents/Saved/*.{mp4,zip} out/ || true; cp -r /tmp/dashcam-glance out/ || true
           cd out && for f in *.png; do sips -Z 1100 "$f" > /dev/null; done

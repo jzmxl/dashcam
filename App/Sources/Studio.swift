@@ -29,51 +29,26 @@ struct Cover: Sendable {
     }
 }
 
-final class Recipe: NSObject, AVVideoCompositionInstructionProtocol {
-    let timeRange: CMTimeRange, enablePostProcessing = false, containsTweening = true
-    let requiredSourceTrackIDs: [NSValue]?, passthroughTrackID = kCMPersistentTrackID_Invalid
-    let main: CMPersistentTrackID, second: CMPersistentTrackID?, edit: Edit, covers: [CMPersistentTrackID: Cover]
-    init(_ r: CMTimeRange, main: CMPersistentTrackID, second: CMPersistentTrackID?, edit: Edit, covers: [CMPersistentTrackID: Cover]) {
-        timeRange = r; self.main = main; self.second = second; self.edit = edit; self.covers = covers
-        requiredSourceTrackIDs = ([main] + (second.map { [$0] } ?? [])).map { NSNumber(value: $0) }
-    }
-}
-
-/// Draws each frame of an edited video.
-final class Painter: NSObject, AVVideoCompositing {
-    private let context = CIContext(options: [.cacheIntermediates: false])
-    let sourcePixelBufferAttributes: [String: any Sendable]? = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
-    let requiredPixelBufferAttributesForRenderContext: [String: any Sendable] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
-    func renderContextChanged(_ c: AVVideoCompositionRenderContext) {}
-
-    func startRequest(_ q: AVAsynchronousVideoCompositionRequest) {
-        guard let r = q.videoCompositionInstruction as? Recipe, let out = q.renderContext.newPixelBuffer() else { return q.finish(with: CameraError.badReply) }
-        let size = q.renderContext.size, t = q.compositionTime.seconds
-        func picture(_ id: CMPersistentTrackID?) -> CIImage? {
-            guard let id = id, let b = q.sourceFrame(byTrackID: id) else { return nil }
-            var i = CIImage(cvPixelBuffer: b)
-            if let c = r.covers[id] { i = Self.cover(i, c.boxes(at: t)) }
-            return r.edit.bright ? Light.up(i).cropped(to: i.extent) : i
-        }
-        var a = picture(r.main), b = picture(r.second)
-        if r.edit.swap, b != nil { swap(&a, &b) }
-        var page = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: size))
-        switch r.edit.layout {
-        case .stacked where r.second != nil:
+/// Draws one picture of an edited video.
+enum Painter {
+    static func draw(_ first: CIImage, _ second: CIImage?, _ size: CGSize, _ edit: Edit) -> CIImage {
+        var a = first
+        var b = second
+        if edit.bright { a = Light.up(a).cropped(to: a.extent); b = b.map { Light.up($0).cropped(to: $0.extent) } }
+        if edit.swap, let c = b { b = a; a = c }
+        let all = CGRect(origin: .zero, size: size)
+        let page = CIImage(color: .black).cropped(to: all)
+        guard let c = b, edit.layout != .single else { return fit(a, all).composited(over: page) }
+        if edit.layout == .stacked {
             let h = size.height / 2
-            if let i = b { page = Self.fit(i, CGRect(x: 0, y: 0, width: size.width, height: h)).composited(over: page) }
-            if let i = a { page = Self.fit(i, CGRect(x: 0, y: h, width: size.width, height: h)).composited(over: page) }
-        case .corner where r.second != nil:
-            if let i = a { page = Self.fit(i, CGRect(origin: .zero, size: size)).composited(over: page) }
-            if let i = b {
-                let w = size.width * 0.3, h = w * 9 / 16, m = size.width * 0.02, box = CGRect(x: size.width - w - m, y: size.height - h - m, width: w, height: h)
-                page = CIImage(color: .white).cropped(to: box.insetBy(dx: -size.width * 0.002, dy: -size.width * 0.002)).composited(over: page)
-                page = Self.fit(i, box).composited(over: page)
-            }
-        default: if let i = a ?? b { page = Self.fit(i, CGRect(origin: .zero, size: size)).composited(over: page) }
+            let lower = fit(c, CGRect(x: 0, y: 0, width: size.width, height: h)).composited(over: page)
+            return fit(a, CGRect(x: 0, y: h, width: size.width, height: h)).composited(over: lower)
         }
-        context.render(page, to: out, bounds: CGRect(origin: .zero, size: size), colorSpace: CGColorSpace(name: CGColorSpace.itur_709))
-        q.finish(withComposedVideoFrame: out)
+        let w = size.width * 0.3, h = w * 9 / 16, m = size.width * 0.02
+        let box = CGRect(x: size.width - w - m, y: size.height - h - m, width: w, height: h)
+        let edge = -size.width * 0.002
+        let frame = CIImage(color: .white).cropped(to: box.insetBy(dx: edge, dy: edge))
+        return fit(c, box).composited(over: frame).composited(over: fit(a, all)).composited(over: page)
     }
     private static func fit(_ i: CIImage, _ r: CGRect) -> CIImage {
         let k = min(r.width / i.extent.width, r.height / i.extent.height), w = i.extent.width * k, h = i.extent.height * k
@@ -100,80 +75,69 @@ final class Painter: NSObject, AVVideoCompositing {
     @Published var note: String?
 
     /// Joins clips end to end, draws the edit, and returns the finished file.
-    func make(_ main: [URL], _ second: [URL], _ edit: Edit) async throws -> URL {
+    func make(_ main: [URL], _ second: URL?, _ edit: Edit) async throws -> URL {
         step = "Opening"; progress = 0; note = nil; problem = nil
-        defer { step = nil }
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { step = nil; UIApplication.shared.isIdleTimerDisabled = false }
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("edit-\(UUID().uuidString).mp4")
+        do {
+            if edit.plain { try await join(main, sound: edit.sound, to: out) } else { try await draw(main, edit.layout == .single ? nil : second, edit, to: out) }
+            return out
+        } catch { try? FileManager.default.removeItem(at: out); throw error }
+    }
+
+    /// Nothing changes in the picture, so it's copied as it is.
+    private func join(_ main: [URL], sound: Bool, to out: URL) async throws {
         let page = AVMutableComposition()
         guard let v = page.addMutableTrack(withMediaType: .video, preferredTrackID: 1) else { throw CameraError.noVideo }
-        let a = edit.sound ? page.addMutableTrack(withMediaType: .audio, preferredTrackID: 3) : nil
-        var end = CMTime.zero, wide = CGSize.zero
+        let a = sound ? page.addMutableTrack(withMediaType: .audio, preferredTrackID: 3) : nil
+        var end = CMTime.zero
         for u in main {
             let s = AVURLAsset(url: u, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
             guard let t = try await s.loadTracks(withMediaType: .video).first else { throw CameraError.noVideo }
-            let r = try await t.load(.timeRange), n = try await t.load(.naturalSize)
-            if n.width > wide.width { wide = n }
+            let r = try await t.load(.timeRange)
             try v.insertTimeRange(r, of: t, at: end)
             if let a = a, let q = try await s.loadTracks(withMediaType: .audio).first { try? a.insertTimeRange(r, of: q, at: end) }
             end = end + r.duration
         }
-        var w: AVMutableCompositionTrack?
-        if edit.layout != .single, !second.isEmpty {
-            w = page.addMutableTrack(withMediaType: .video, preferredTrackID: 2)
-            var at = CMTime.zero
-            for u in second {
-                guard let t = try await AVURLAsset(url: u).loadTracks(withMediaType: .video).first else { continue }
-                let r = try await t.load(.timeRange), left = end - at
-                let take = CMTimeRange(start: r.start, duration: CMTimeMinimum(r.duration, left))
-                if take.duration > .zero { try w?.insertTimeRange(take, of: t, at: at); at = at + take.duration }
-            }
-        }
         if let a = a, a.segments.isEmpty { page.removeTrack(a) }
-
-        var size = wide, preset = AVAssetExportPresetPassthrough, painted: AVMutableVideoComposition?
-        if !edit.plain || w != nil {
-            let long: CGFloat = edit.size == .original ? wide.width : edit.size == .p1080 ? min(1920, wide.width) : 1280
-            size = CGSize(width: long, height: (long * wide.height / max(1, wide.width)).rounded())
-            if edit.layout == .stacked, w != nil { size = CGSize(width: long * 0.625, height: size.height * 0.625 * 2) }
-            // Encoders want even numbers.
-            size = CGSize(width: (size.width / 2).rounded() * 2, height: (size.height / 2).rounded() * 2)
-            var covers: [CMPersistentTrackID: Cover] = [:]
-            if edit.hideStamp || edit.hideFaces || edit.hidePlates {
-                for t in [v, w].compactMap({ $0 }) { covers[t.trackID] = try await find(page, t, edit, end.seconds) }
-                if covers.values.allSatisfy(\.empty) { note = "Nothing was found to blur. Watch it through before you share it." }
-                else { note = "Watch it through before you share it. Blurring can miss a face or plate." }
-            }
-            let rate = try await v.load(.nominalFrameRate)
-            let c = AVMutableVideoComposition(); c.customVideoCompositorClass = Painter.self; c.renderSize = size
-            c.frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(10, min(60, rate.rounded()))))
-            c.instructions = [Recipe(CMTimeRange(start: .zero, duration: end), main: 1, second: w == nil ? nil : 2, edit: edit, covers: covers)]
-            painted = c
-            // The small sizes use the older format, which every app and phone can open.
-            preset = edit.size == .original ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality
-        }
-        step = "Making the video"; progress = 0
-        guard let x = AVAssetExportSession(asset: page, presetName: preset) else { throw CameraError.notSupported }
-        let out = FileManager.default.temporaryDirectory.appendingPathComponent("edit-\(UUID().uuidString).mp4")
-        x.outputURL = out; x.outputFileType = .mp4; x.videoComposition = painted; x.shouldOptimizeForNetworkUse = true
-        if edit.size == .p1080 { x.fileLengthLimit = Int64(end.seconds * 1_250_000) } else if edit.size == .p720 { x.fileLengthLimit = Int64(end.seconds * 600_000) }
+        step = "Making the video"
+        guard let x = AVAssetExportSession(asset: page, presetName: AVAssetExportPresetPassthrough) else { throw CameraError.notSupported }
+        x.outputURL = out; x.outputFileType = .mp4; x.shouldOptimizeForNetworkUse = true
         let watch = Task { while !Task.isCancelled { progress = Double(x.progress); try? await Task.sleep(nanoseconds: 200_000_000) } }
         await withTaskCancellationHandler { await x.export() } onCancel: { x.cancelExport() }
         watch.cancel()
-        guard x.status == .completed else { try? FileManager.default.removeItem(at: out); if x.status == .cancelled { throw CancellationError() }; throw x.error ?? CameraError.badReply }
-        return out
+        guard x.status == .completed else { if x.status == .cancelled { throw CancellationError() }; throw x.error ?? CameraError.badReply }
+    }
+
+    private func draw(_ main: [URL], _ second: URL?, _ edit: Edit, to out: URL) async throws {
+        var parts: [Part] = []
+        for u in main { parts.append(try await Part(u)) }
+        var other: Part?
+        if let u = second { other = try await Part(u) }
+        if edit.hideStamp || edit.hideFaces || edit.hidePlates {
+            for i in parts.indices { parts[i].cover = try await find(parts[i], edit) }
+            if let o = other { other?.cover = try await find(o, edit) }
+            let clear = parts.allSatisfy(\.cover.empty) && (other?.cover.empty ?? true)
+            note = clear ? "Nothing was found to blur. Watch it through before you share it." : "Watch it through before you share it. Blurring can miss a face or plate."
+        }
+        step = "Making the video"; progress = 0
+        let report: @Sendable (Double) -> Void = { p in Task { @MainActor in self.progress = p } }
+        let job = Task.detached(priority: .userInitiated) { [parts, other] in try await Press(parts, other, edit, out).run(report) }
+        try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
     }
 
     /// Looks at about six pictures a second for things to blur.
-    private func find(_ page: AVAsset, _ track: AVAssetTrack, _ edit: Edit, _ seconds: Double) async throws -> Cover {
+    private func find(_ part: Part, _ edit: Edit) async throws -> Cover {
         step = "Finding what to blur"; progress = 0
-        let reader = try AVAssetReader(asset: page), o = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
-        o.alwaysCopiesSampleData = false; reader.add(o)
-        guard reader.startReading() else { throw reader.error ?? CameraError.badReply }
         let report: @Sendable (Double) -> Void = { p in Task { @MainActor in self.progress = p } }
-        let job = Task.detached(priority: .userInitiated) { () throws -> Cover in try Self.scan(reader, o, edit, seconds, report) }
+        let job = Task.detached(priority: .userInitiated) { () throws -> Cover in try Self.scan(part, edit, report) }
         return try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
     }
 
-    nonisolated private static func scan(_ reader: AVAssetReader, _ o: AVAssetReaderTrackOutput, _ edit: Edit, _ seconds: Double, _ report: @Sendable (Double) -> Void) throws -> Cover {
+    nonisolated private static func scan(_ part: Part, _ edit: Edit, _ report: @Sendable (Double) -> Void) throws -> Cover {
+        let (reader, o) = try part.pictures()
+        let seconds: Double = part.range.duration.seconds
         var cover = Cover()
         var next: Double = 0
         var looks = 0
@@ -183,7 +147,7 @@ final class Painter: NSObject, AVVideoCompositing {
         while try autoreleasepool(invoking: { () throws -> Bool in
             guard let s = o.copyNextSampleBuffer() else { return false }
             try Task.checkCancellation()
-            let t: Double = CMSampleBufferGetPresentationTimeStamp(s).seconds
+            let t: Double = CMSampleBufferGetPresentationTimeStamp(s).seconds - part.range.start.seconds
             guard t >= next, let picture = CMSampleBufferGetImageBuffer(s) else { return true }
             next = t + 0.16; looks += 1
             let face = VNDetectFaceRectanglesRequest()
@@ -247,6 +211,198 @@ final class Painter: NSObject, AVVideoCompositing {
     }
 }
 
+/// One saved clip, ready to be read.
+struct Part: @unchecked Sendable {
+    let asset: AVURLAsset
+    let video: AVAssetTrack
+    let audio: AVAssetTrack?
+    let range: CMTimeRange
+    let size: CGSize
+    let rate: Float
+    var cover = Cover()
+    init(_ u: URL) async throws {
+        asset = AVURLAsset(url: u, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let v = try await asset.loadTracks(withMediaType: .video).first else { throw CameraError.noVideo }
+        video = v
+        audio = try await asset.loadTracks(withMediaType: .audio).first
+        range = try await v.load(.timeRange)
+        size = try await v.load(.naturalSize)
+        rate = try await v.load(.estimatedDataRate)
+    }
+    func pictures() throws -> (AVAssetReader, AVAssetReaderTrackOutput) {
+        try open(video, [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()])
+    }
+    func sound() throws -> (AVAssetReader, AVAssetReaderTrackOutput)? {
+        guard let a = audio else { return nil }
+        return try open(a, [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false])
+    }
+    private func open(_ t: AVAssetTrack, _ settings: [String: Any]) throws -> (AVAssetReader, AVAssetReaderTrackOutput) {
+        let r = try AVAssetReader(asset: asset)
+        let o = AVAssetReaderTrackOutput(track: t, outputSettings: settings)
+        o.alwaysCopiesSampleData = false; r.timeRange = range
+        guard r.canAdd(o) else { throw CameraError.notSupported }
+        r.add(o)
+        guard r.startReading() else { throw r.error ?? CameraError.badReply }
+        return (r, o)
+    }
+}
+
+/// Reads clips picture by picture, draws the edit and writes a new video.
+final class Press: @unchecked Sendable {
+    private let parts: [Part]
+    private let other: Part?
+    private let edit: Edit
+    private let size: CGSize
+    private let writer: AVAssetWriter
+    private let video: AVAssetWriterInput
+    private let pages: AVAssetWriterInputPixelBufferAdaptor
+    private let audio: AVAssetWriterInput?
+    private let context = CIContext(options: [.cacheIntermediates: false])
+    private let colours = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
+
+    init(_ parts: [Part], _ other: Part?, _ edit: Edit, _ out: URL) throws {
+        self.parts = parts; self.other = other; self.edit = edit
+        let wide = parts.map(\.size).max { $0.width < $1.width } ?? CGSize(width: 1920, height: 1080)
+        let long: CGFloat = edit.size == .original ? wide.width : min(edit.size == .p1080 ? 1920 : 1280, wide.width)
+        var s = CGSize(width: long, height: long * wide.height / max(1, wide.width))
+        if edit.layout == .stacked, other != nil { s = CGSize(width: long * 0.625, height: s.height * 0.625 * 2) }
+        // Encoders want even numbers.
+        let z = CGSize(width: (s.width / 2).rounded() * 2, height: (s.height / 2).rounded() * 2)
+        size = z
+        writer = try AVAssetWriter(outputURL: out, fileType: .mp4)
+        writer.shouldOptimizeForNetworkUse = true
+        let best = Int(parts.map(\.rate).max() ?? 0)
+        let bits: Int
+        switch edit.size {
+        case .original: bits = max(8_000_000, min(60_000_000, best))
+        case .p1080: bits = 9_000_000
+        case .p720: bits = 4_500_000
+        }
+        func settings(_ c: AVVideoCodecType) -> [String: Any] {
+            [AVVideoCodecKey: c, AVVideoWidthKey: Int(z.width), AVVideoHeightKey: Int(z.height), AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: bits]]
+        }
+        // The small sizes use the older format, which every app and phone can open.
+        var pick = settings(edit.size == .original ? .hevc : .h264)
+        if !writer.canApply(outputSettings: pick, forMediaType: .video) { pick = settings(.h264) }
+        video = AVAssetWriterInput(mediaType: .video, outputSettings: pick)
+        pages = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: Int(z.width), kCVPixelBufferHeightKey as String: Int(z.height), kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()])
+        let heard = edit.sound && parts.contains { $0.audio != nil }
+        audio = heard ? AVAssetWriterInput(mediaType: .audio, outputSettings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 96_000]) : nil
+        writer.add(video)
+        if let a = audio { writer.add(a) }
+    }
+
+    func run(_ report: @Sendable (Double) -> Void) async throws {
+        guard writer.startWriting() else { throw writer.error ?? CameraError.noSpace }
+        writer.startSession(atSourceTime: .zero)
+        do {
+            // Whichever track has room goes next, so neither can hold the other up.
+            var seen = !(try stepPicture(report)), heard = audio == nil
+            if seen { video.markAsFinished() }
+            while !seen || !heard {
+                try Task.checkCancellation()
+                guard writer.status == .writing else { throw writer.error ?? CameraError.badReply }
+                var moved = false
+                if !seen, video.isReadyForMoreMediaData {
+                    moved = true
+                    if !(try autoreleasepool { try stepPicture(report) }) { seen = true; video.markAsFinished() }
+                }
+                if !heard, let a = audio, a.isReadyForMoreMediaData {
+                    moved = true
+                    if !(try autoreleasepool { try stepSound(a) }) { heard = true; a.markAsFinished() }
+                }
+                if !moved { try await Task.sleep(nanoseconds: 4_000_000) }
+            }
+        } catch { writer.cancelWriting(); throw error }
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw writer.error ?? CameraError.badReply }
+    }
+
+    // MARK: Pictures
+
+    private var at = 0
+    private var base = CMTime.zero
+    private var film: (AVAssetReader, AVAssetReaderTrackOutput)?
+    private var behind: (AVAssetReader, AVAssetReaderTrackOutput)?
+    private var now: CVPixelBuffer?
+    private var coming: (t: Double, picture: CVPixelBuffer)?
+    private var last = CMTime.negativeInfinity
+    private var total: Double { parts.reduce(0) { $0 + $1.range.duration.seconds } }
+
+    private func stepPicture(_ report: @Sendable (Double) -> Void) throws -> Bool {
+        while at < parts.count {
+            let p = parts[at]
+            if film == nil { film = try p.pictures() }
+            guard let f = film else { return false }
+            guard let s = f.1.copyNextSampleBuffer() else {
+                if f.0.status == .failed { throw f.0.error ?? CameraError.badReply }
+                base = base + p.range.duration; film = nil; at += 1
+                continue
+            }
+            guard let b = CMSampleBufferGetImageBuffer(s) else { continue }
+            let inside = CMTimeMaximum(.zero, CMSampleBufferGetPresentationTimeStamp(s) - p.range.start)
+            let when = base + inside
+            guard when > last else { continue }
+            let t = inside.seconds
+            let front = Painter.cover(CIImage(cvPixelBuffer: b), p.cover.boxes(at: t))
+            let back = try rear(t).map { Painter.cover(CIImage(cvPixelBuffer: $0), other?.cover.boxes(at: t) ?? []) }
+            guard let pool = pages.pixelBufferPool else { throw writer.error ?? CameraError.badReply }
+            var page: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &page)
+            guard let out = page else { throw CameraError.noSpace }
+            context.render(Painter.draw(front, back, size, edit), to: out, bounds: CGRect(origin: .zero, size: size), colorSpace: colours)
+            guard pages.append(out, withPresentationTime: when) else { throw writer.error ?? CameraError.badReply }
+            last = when; report(when.seconds / max(0.1, total))
+            return true
+        }
+        return false
+    }
+    /// The other camera's picture at the same moment.
+    private func rear(_ t: Double) throws -> CVPixelBuffer? {
+        guard let o = other else { return nil }
+        if behind == nil { behind = try o.pictures() }
+        while let r = behind {
+            if let c = coming { if c.t > t, now != nil { break }; now = c.picture; coming = nil }
+            guard let s = r.1.copyNextSampleBuffer() else {
+                if r.0.status == .failed { throw r.0.error ?? CameraError.badReply }
+                break
+            }
+            if let b = CMSampleBufferGetImageBuffer(s) { coming = (t: (CMSampleBufferGetPresentationTimeStamp(s) - o.range.start).seconds, picture: b) }
+        }
+        return now
+    }
+
+    // MARK: Sound
+
+    private var track = 0
+    private var ground = CMTime.zero
+    private var tape: (AVAssetReader, AVAssetReaderTrackOutput)?
+    private var quiet = CMTime.zero
+
+    private func stepSound(_ a: AVAssetWriterInput) throws -> Bool {
+        while track < parts.count {
+            let p = parts[track]
+            if tape == nil { tape = try p.sound() }
+            guard let f = tape, let s = f.1.copyNextSampleBuffer() else {
+                if let r = tape?.0, r.status == .failed { throw r.error ?? CameraError.badReply }
+                ground = ground + p.range.duration; tape = nil; track += 1
+                continue
+            }
+            guard CMSampleBufferGetNumSamples(s) > 0 else { continue }
+            var when = ground + CMTimeMaximum(.zero, CMSampleBufferGetPresentationTimeStamp(s) - p.range.start)
+            if when < quiet { when = quiet }
+            var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 44100), presentationTimeStamp: when, decodeTimeStamp: .invalid)
+            var moved: CMSampleBuffer?
+            CMSampleBufferCreateCopyWithNewTiming(allocator: nil, sampleBuffer: s, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleBufferOut: &moved)
+            guard let m = moved else { continue }
+            guard a.append(m) else { throw writer.error ?? CameraError.badReply }
+            quiet = when + CMSampleBufferGetDuration(s)
+            return true
+        }
+        return false
+    }
+}
+
 struct EditScreen: View {
     let jobs: [SaveJob]
     @EnvironmentObject private var saver: Saver
@@ -287,7 +443,7 @@ struct EditScreen: View {
             .onAppear {
                 #if DEBUG
                 if Launch.value("-screen") == "join", Launch.value("-make") != nil { go() }
-                if Launch.value("-screen") == "edit" { if partner != nil { edit.layout = .corner }; edit.size = .p1080; if Launch.value("-make") != nil { edit.hidePlates = true; edit.hideFaces = true; edit.hideStamp = true; go() } }
+                if Launch.value("-screen") == "edit" { if partner != nil { edit.layout = .corner }; edit.size = .p1080; if Launch.value("-make") == "stacked" { edit.layout = .stacked; edit.size = .original; edit.bright = true; go() } else if Launch.value("-make") != nil { edit.hidePlates = true; edit.hideFaces = true; edit.hideStamp = true; go() } }
                 #endif
             }
         }
@@ -331,11 +487,18 @@ struct EditScreen: View {
         let list = jobs.sorted { $0.recorded < $1.recorded }, e = edit, other = partner?.url
         work = Task {
             do {
-                let out = try await studio.make(list.compactMap(\.url), other.map { [$0] } ?? [], e)
+                let out = try await studio.make(list.compactMap(\.url), other, e)
                 let title = list.count > 1 ? "Joined" : e.layout == .single ? "Edited" : "Front and rear"
                 try saver.adopt(out, title: title, from: list[0], side: list[0].side, recorded: list[0].recorded, seconds: list.reduce(0) { $0 + $1.seconds })
                 finished = saver.jobs.first?.url
-            } catch { if !(error is CancellationError) { studio.problem = error.localizedDescription } }
+            } catch {
+                guard !(error is CancellationError) else { return }
+                let e = error as NSError
+                studio.problem = error is CameraError ? error.localizedDescription : "\(error.localizedDescription) (\(e.code))"
+                #if DEBUG
+                try? "\(e) \(e.userInfo)".write(to: Saver.folder.appendingPathComponent("edit-error.txt"), atomically: true, encoding: .utf8)
+                #endif
+            }
         }
     }
 }

@@ -59,6 +59,12 @@ import SwiftUI
         for d in drives where d.start <= t && t < d.end { if let f = route(d)?.at(t) { return f } }
         return Route(Self.recorded(t.addingTimeInterval(-90), t.addingTimeInterval(90))).at(t)
     }
+    /// As above, but fetches the route first if it isn't here yet.
+    func find(_ t: Date, _ drives: [Drive]) async -> Fix? {
+        for _ in 0..<20 where busy && place(t, drives) == nil { try? await Task.sleep(nanoseconds: 500_000_000) }
+        if place(t, drives) == nil { await load(drives.filter { $0.start <= t && t < $0.end }) }
+        return place(t, drives)
+    }
     static func name(_ f: Fix) async -> String? {
         guard let p = try? await CLGeocoder().reverseGeocodeLocation(CLLocation(latitude: f.lat, longitude: f.lon)).first else { return nil }
         let s = [p.thoroughfare, p.locality, p.postalCode].compactMap { $0 }

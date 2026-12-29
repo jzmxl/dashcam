@@ -26,7 +26,7 @@ import SwiftUI
                 .shared(engine)
                 .onOpenURL { u in if u.host == "events" { door.tab = 1 } }
                 .onChange(of: phase) { p in
-                    if p == .active { hub.start(); saver.go(); engine.backup.run(); if hub.link == .ready { engine.routes.inCar() } }
+                    if p == .active { hub.start(); saver.go(); engine.backup.run(); Task { await engine.routes.load(hub.library.drives) }; if hub.link == .ready { engine.routes.inCar() } }
                     else if p == .background, saver.running.isEmpty { hub.rest() }
                 }
                 .onChange(of: hub.link) { l in if l == .ready { engine.routes.inCar(); saver.go() } }
