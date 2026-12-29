@@ -34,11 +34,14 @@ public struct CamFile: Codable, Hashable, Sendable, Identifiable {
     var trimmedFolder: String { var f = folder; while f.hasSuffix("/") { f.removeLast() }; return f }
     public var path: String { trimmedFolder + "/" + name }
     /// The small picture the camera keeps beside each clip.
-    public var thumbnailPath: String {
+    public var thumbnailPath: String { beside("THM") }
+    /// Where a small copy of the video would be, on cameras that make one.
+    public var previewPath: String { beside("MP4") }
+    private func beside(_ kind: String) -> String {
         let f = trimmedFolder
         guard let i = f.lastIndex(of: "/") else { return path }
         let parent = String(f[...i]), last = String(f[f.index(after: i)...]), stem = String(name.dropLast(4))
-        return "\(parent).s_\(last)/\(stem).THM"
+        return "\(parent).s_\(last)/\(stem).\(kind)"
     }
 }
 
@@ -51,6 +54,8 @@ public struct Shot: Hashable, Sendable, Identifiable, Codable {
     public var start: Date { main.start }
     public var kind: ClipKind { main.kind }
     public func file(_ side: Side) -> CamFile? { side == .front ? front : rear }
+    /// How much later this side's file starts, going by the camera's own names.
+    public func lag(_ side: Side) -> TimeInterval { file(side).map { $0.start.timeIntervalSince(start) } ?? 0 }
 }
 
 /// One journey: back-to-back clips.

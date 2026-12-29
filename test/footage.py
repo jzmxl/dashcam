@@ -89,6 +89,8 @@ if __name__ == '__main__':
         video = ['-c:v', 'libx265', '-x265-params', 'log-level=error:keyint=12:min-keyint=12:scenecut=0', '-crf', '24', '-tag:v', 'hev1'] if front else ['-c:v', 'libx264', '-g', '12', '-bf', '2', '-crf', '23', '-movflags', '+faststart']
         ff('-stream_loop', '9', '-framerate', str(FPS), '-i', f'{out}/f/{n}-%03d.jpg', '-f', 'lavfi', '-i', 'anoisesrc=a=0.01:r=16000', '-t', str(secs), '-pix_fmt', 'yuv420p', *video, '-c:a', 'aac', '-ac', '1', f'{out}/{n}.mp4')
         if front: index_last(f'{out}/{n}.mp4')
+        # The small copy 70mai's app plays, on cameras that make one.
+        ff('-i', f'{out}/{n}.mp4', '-vf', 'scale=640:-2', '-c:v', 'libx264', '-g', '12', '-crf', '30', '-c:a', 'copy', '-movflags', '+faststart', f'{out}/{n}.small.mp4')
         ff('-ss', '3', '-i', f'{out}/{n}.mp4', '-frames:v', '1', '-vf', 'scale=640:-1', '-f', 'mjpeg', f'{out}/{n}.THM')
     ff('-ss', '3', '-i', f'{out}/drive-F.mp4', '-frames:v', '1', '-f', 'mjpeg', f'{out}/photo.JPG')
     ff('-i', f'{out}/drive-F.mp4', '-an', '-c', 'copy', '-t', '10', '-f', 'hevc', f'{out}/live-F.bin')

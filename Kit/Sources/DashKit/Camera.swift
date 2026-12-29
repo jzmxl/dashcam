@@ -191,6 +191,12 @@ public actor Camera {
         return d
     }
 
+    /// 70mai's own app plays a small copy kept beside the thumbnail when the camera makes one. Nil when there isn't one.
+    public nonisolated func previewSize(_ f: CamFile) async -> Int64? {
+        guard let r = try? await bytes(f.previewPath, 0..<16), let t = r.total, t > 10_000, t < (f.size ?? .max), r.data.count >= 8, r.data.subdata(in: 4..<8) == Data("ftyp".utf8) else { return nil }
+        return t
+    }
+
     /// Part of a file, plus the file's full size when the camera says it.
     public nonisolated func bytes(_ path: String, _ range: Range<Int64>) async throws -> (data: Data, total: Int64?) {
         let (d, h) = try await get(path, range: range, timeout: 12)
@@ -250,10 +256,16 @@ public actor Camera {
     /// The camera's faster album mode. Recording pauses while it's on.
     public func setFastMode(_ on: Bool) async throws { try await call("setaccessalbum.cgi", [("enable", on ? "1" : "0")]) }
 
-    public struct Card: Sendable { public let used: Double, total: Double }
+    public struct Card: Sendable {
+        public let used: Double, total: Double, state: String
+        /// The camera calls a healthy card a few different things, so only clear trouble words count.
+        public var trouble: Bool { let t = state.lowercased(); return ["err", "abnormal", "none", "unformat", "slow", "full"].contains { t.contains($0) } }
+    }
+    /// "122000MB" or "122000".
+    static func leadingNumber(_ s: String) -> Double? { Double(s.prefix { $0.isNumber || $0 == "." }) }
     public func card() async -> Card? {
-        guard let r = try? await call("getsdstate.cgi"), let t = r.value("sdtotal").flatMap({ Double($0) }), let u = r.value("sdused").flatMap({ Double($0) }), t > 0 else { return nil }
-        return Card(used: u, total: t)
+        guard let r = try? await call("getsdstate.cgi"), let t = r.value("sdtotal").flatMap(Camera.leadingNumber), let u = r.value("sdused").flatMap(Camera.leadingNumber), t > 0 else { return nil }
+        return Card(used: u, total: t, state: r.value("sdstate") ?? "")
     }
 
     /// Seconds the camera's clock is ahead of the phone. Whole half-hours are ignored: this model can report another time zone while naming files correctly.

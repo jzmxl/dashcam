@@ -5,11 +5,13 @@ import argparse, datetime as dt, hashlib, itertools, json, os, random, re, socke
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote
 ap = argparse.ArgumentParser(); ap.add_argument('footage'); ap.add_argument('--port', type=int, default=8099); ap.add_argument('--rtsp', type=int, default=8554)
-ap.add_argument('--speed', type=float, default=0); ap.add_argument('--drop', action='store_true'); ap.add_argument('--presses', type=int, default=2); A = ap.parse_args()
+ap.add_argument('--speed', type=float, default=0); ap.add_argument('--drop', action='store_true'); ap.add_argument('--no-previews', action='store_true'); ap.add_argument('--presses', type=int, default=2); A = ap.parse_args()
 SALT = '73VpsAfdety8FDd0'; md5 = lambda s: hashlib.md5(s.encode()).hexdigest(); F = lambda n: os.path.join(A.footage, n)
-S = dict(token=None, polls=0, clients=set(), sensor='0', live=False, album='0', photos=1, sent=0, reqs=0)
+MENU = dict(splittime='60', collision='2', collision_detection_enable='1', collision_detection_sens='2', parking_activity_enable='0', wifiboot='0', gpswatermark='1', wdr='1', volum_mute_enable='0', audioin='1')
+SET = {'setsplittime.cgi': ('splittime', 'splittime'), 'setcollision.cgi': ('level', 'collision'), 'setparkingenable.cgi': ('collision_detection_enable',) * 2, 'setparkingsens.cgi': ('collision_detection_sens',) * 2, 'setparkingactivityenable.cgi': ('parking_activity_enable',) * 2, 'setwifiboot.cgi': ('enable', 'wifiboot'), 'setgpswatermarkctrl.cgi': ('enable', 'gpswatermark'), 'setwdr.cgi': ('enable', 'wdr'), 'setspeakermute.cgi': ('volum_mute_enable',) * 2, 'setaudioin.cgi': ('enable', 'audioin')}
+S = dict(res='3840x2160P30', skew=12, rec='1', deleted=0, token=None, polls=0, clients=set(), sensor='0', live=False, album='0', photos=1, sent=0, reqs=0)
 # Its clock runs 12 seconds fast, and it reports the time in another time zone.
-NOW = lambda: dt.datetime.now().replace(microsecond=0) + dt.timedelta(seconds=12)
+NOW = lambda: dt.datetime.now().replace(microsecond=0) + dt.timedelta(seconds=S['skew'])
 now = NOW(); files = {}
 
 def clip(kind, t, scene, num, rear_late=0):
@@ -53,7 +55,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         S['reqs'] += 1; path = unquote(self.path)
         if path == '/stats': return self.text(S | {'clients': len(S['clients'])})
-        if path.startswith('/cgi-bin/'): return self.cgi(path[9:])
+        if path.startswith('/cgi-bin/'): return self.cgi(self.path[9:])
         return self.file(re.sub('/+', '/', path))
     def cgi(self, q):
         grow()
@@ -86,13 +88,27 @@ class H(BaseHTTPRequestHandler):
         if name == 'setwifistream.cgi': S['sensor'] = P['sensor']; return self.rc(0)
         if name == 'setremoteliveenable.cgi': S['live'] = True; return self.rc(0)
         if name == 'setaccessalbum.cgi': S['album'] = P['enable']; return self.rc(0)
-        if name == 'getsdstate.cgi': return self.rc(0, {'sdstate': '1', 'sdtotal': '122000', 'sdused': '86600'})
+        if name == 'getsdstate.cgi': return self.rc(0, {'sdstate': 'SDOK', 'sdtotal': '122000MB', 'sdused': '86600MB'})
         if name == 'getsystime.cgi': return self.rc(0, {'systime': f'{NOW() + dt.timedelta(hours=8):%Y%m%d%H%M%S}'})
         if name == 'getdeviceattr.cgi': return self.rc(0, {'name': '70mai_A810', 'softversion': 'test'})
+        if name == 'getAllMenu.cgi': return self.rc(0, {'video': {k: MENU[k] for k in list(MENU)[:4]}, 'system': {k: MENU[k] for k in list(MENU)[4:]}})
+        if name in SET: k, m = SET[name]; MENU[m] = P[k]; return self.rc(0)
+        if name == 'getcapability.cgi': return self.rc(0, {'resolution': '3840x2160P30,2560x1440P30,1920x1080P60'})
+        if name == 'getparameter.cgi': return self.rc(0, {'value': S['res'], 'videoencode': 'hevc'})
+        if name == 'setparameter.cgi': S['res'] = P['value']; return self.rc(0)
+        if name == 'getdvrstate.cgi': return self.rc(0, {'recstate': S['rec'], 'mode': 'normal'})
+        if name == 'setsystime.cgi': S['skew'] = round((dt.datetime.strptime(P['time'], '%Y%m%d%H%M%S') - dt.datetime.now()).total_seconds()); return self.rc(0)
+        if name == 'delete.cgi':
+            k = re.sub('/+', '/', unquote(P['path'])) + '/' + P['name']
+            if files.pop(k, None) is None: return self.rc(-1)
+            S['deleted'] += 1; return self.rc(0)
         return self.rc(-5555)
     def file(self, path):
-        m = re.match(r'(.*)/\.s_(\w+)/(.+)\.THM$', path); data = None
-        if m:
+        m = re.match(r'(.*)/\.s_(\w+)/(.+)\.THM$', path); data = None; q = re.match(r'(.*)/\.s_(\w+)/(.+)\.MP4$', path)
+        if q:
+            f = files.get(f'{q[1]}/{q[2]}/{q[3]}.MP4')
+            if f and not A.no_previews and len(content(f)) == os.path.getsize(f['src']): data = open(f['src'][:-4] + '.small.mp4', 'rb').read()
+        elif m:
             f = files.get(f'{m[1]}/{m[2]}/{m[3]}.MP4'); data = f and open(f['src'][:-4] + '.THM', 'rb').read()
         elif path.startswith('/mnt/sd/Photo/'): data = open(F('photo.JPG'), 'rb').read()
         elif path in files:
