@@ -16,10 +16,12 @@ jobs:
         with: { name: footage, path: /tmp/footage, retention-days: 1 }
 
   app:
-    runs-on: macos-26
-    timeout-minutes: 30
+    # A different kind of Mac from the pictures job, so a shortage of one doesn't stop both.
+    runs-on: macos-15-intel
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version
       - run: curl -fsSL -o /tmp/x.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip && unzip -q /tmp/x.zip -d /tmp && echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
       - name: Build the .ipa
         run: |
@@ -77,7 +79,7 @@ jobs:
         with: { name: pictures, path: "out/*", retention-days: 7 }
 
   publish:
-    needs: [tests, app, pictures]
+    needs: [tests, app]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
