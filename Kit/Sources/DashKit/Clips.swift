@@ -37,7 +37,8 @@ public struct CamFile: Codable, Hashable, Sendable, Identifiable {
     public var thumbnailPath: String {
         let f = trimmedFolder
         guard let i = f.lastIndex(of: "/") else { return path }
-        return f[...i] + ".s_" + f[f.index(after: i)...] + "/" + name.dropLast(4) + ".THM"
+        let parent = String(f[...i]), last = String(f[f.index(after: i)...]), stem = String(name.dropLast(4))
+        return "\(parent).s_\(last)/\(stem).THM"
     }
 }
 

@@ -14,7 +14,9 @@ public func md5Hex(_ text: String) -> String {
     for chunk in stride(from: 0, to: msg.count, by: 64) {
         let m = (0..<16).map { i -> UInt32 in
             let p = chunk + i * 4
-            return UInt32(msg[p]) | UInt32(msg[p + 1]) << 8 | UInt32(msg[p + 2]) << 16 | UInt32(msg[p + 3]) << 24
+            var v = UInt32(msg[p])
+            v |= UInt32(msg[p + 1]) << 8; v |= UInt32(msg[p + 2]) << 16; v |= UInt32(msg[p + 3]) << 24
+            return v
         }
         var a = a0, b = b0, c = c0, d = d0
         for i in 0..<64 {
@@ -31,8 +33,14 @@ public func md5Hex(_ text: String) -> String {
         }
         a0 = a0 &+ a; b0 = b0 &+ b; c0 = c0 &+ c; d0 = d0 &+ d
     }
-    return [a0, b0, c0, d0].flatMap { v in (0..<4).map { UInt8((v >> (8 * UInt32($0))) & 0xff) } }
-        .map { String(format: "%02x", $0) }.joined()
+    var out = ""
+    for word in [a0, b0, c0, d0] {
+        for i in 0..<4 {
+            let byte = UInt8(truncatingIfNeeded: word >> UInt32(8 * i))
+            out += String(format: "%02x", byte)
+        }
+    }
+    return out
 }
 
 /// How requests to the camera are written and signed.

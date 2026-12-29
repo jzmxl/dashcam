@@ -4,6 +4,9 @@ on:
   workflow_dispatch:
 permissions: { contents: write }
 concurrency: { group: build, cancel-in-progress: true }
+env:
+  # These Macs are slow, so let the compiler think for longer.
+  PATIENT: $(inherited) -Xfrontend -solver-expression-time-threshold=900
 jobs:
   tests:
     runs-on: ubuntu-latest
@@ -28,7 +31,7 @@ jobs:
           set -o pipefail
           mkdir -p out/Payload && cd App && xcodegen --quiet
           xcodebuild -project Dashcam.xcodeproj -scheme Dashcam -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
-            -derivedDataPath dev CURRENT_PROJECT_VERSION=${{ github.run_number }} CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|BUILD" | sort -u | head -80
+            -derivedDataPath dev CURRENT_PROJECT_VERSION=${{ github.run_number }} CODE_SIGNING_ALLOWED=NO "OTHER_SWIFT_FLAGS=$PATIENT" build 2>&1 | grep -E "error:|BUILD" | sort -u | head -80
           cp -R dev/Build/Products/Release-iphoneos/Dashcam.app ../out/Payload/
           cd ../out && zip -qry Dashcam.ipa Payload && unzip -tq Dashcam.ipa && rm -r Payload
       - uses: actions/upload-artifact@v4
@@ -50,7 +53,7 @@ jobs:
           echo "ID=$ID" >> "$GITHUB_ENV"; xcrun simctl boot "$ID"
           set -o pipefail
           cd App && xcodegen --quiet
-          xcodebuild build -project Dashcam.xcodeproj -scheme Dashcam -destination "id=$ID" -derivedDataPath sim 2>&1 | grep -E "error:|BUILD" | sort -u
+          xcodebuild build -project Dashcam.xcodeproj -scheme Dashcam -destination "id=$ID" -derivedDataPath sim "OTHER_SWIFT_FLAGS=$PATIENT" 2>&1 | grep -E "error:|BUILD" | sort -u
           xcrun simctl bootstatus "$ID" -b > /dev/null
       - name: Use it with the pretend camera
         run: |

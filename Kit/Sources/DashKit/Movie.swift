@@ -3,7 +3,12 @@ import Foundation
 struct Bytes {
     let d: [UInt8]
     init(_ data: Data) { d = [UInt8](data) }
-    func u32(_ i: Int) -> Int { i >= 0 && i + 4 <= d.count ? Int(d[i]) << 24 | Int(d[i + 1]) << 16 | Int(d[i + 2]) << 8 | Int(d[i + 3]) : 0 }
+    func u32(_ i: Int) -> Int {
+        guard i >= 0, i + 4 <= d.count else { return 0 }
+        var v = Int(d[i]) << 24
+        v |= Int(d[i + 1]) << 16; v |= Int(d[i + 2]) << 8; v |= Int(d[i + 3])
+        return v
+    }
     func u64(_ i: Int) -> Int { u32(i) << 32 | u32(i + 4) }
     func tag(_ i: Int) -> String { i >= 0 && i + 4 <= d.count ? String(decoding: d[i..<i + 4], as: UTF8.self) : "" }
     /// The boxes directly inside a range.
