@@ -87,12 +87,21 @@ struct Watch: View {
 }
 struct Graph: View {
     let values: [Double]
+    private func points(_ size: CGSize) -> [CGPoint] {
+        let top: Double = max(4_000_000, values.max() ?? 0), step: Double = size.width / 39
+        return values.enumerated().map { i, v in
+            let x: Double = size.width - step * Double(values.count - 1 - i)
+            let y: Double = size.height * (1 - 0.92 * v / top) - 2
+            return CGPoint(x: x, y: y)
+        }
+    }
     var body: some View {
         GeometryReader { g in
-            let top = max(4_000_000, values.max() ?? 0), n = 39.0
-            let pts = values.enumerated().map { CGPoint(x: g.size.width * (n - Double(values.count - 1 - $0.offset)) / n, y: g.size.height * (1 - $0.element / top * 0.92) - 2) }
+            let pts = points(g.size)
             if let f = pts.first, let l = pts.last {
-                Path { p in p.addLines([CGPoint(x: f.x, y: g.size.height)] + pts + [CGPoint(x: l.x, y: g.size.height)]) }.fill(Color.panel)
+                Path { p in
+                    p.move(to: CGPoint(x: f.x, y: g.size.height)); pts.forEach { p.addLine(to: $0) }; p.addLine(to: CGPoint(x: l.x, y: g.size.height)); p.closeSubpath()
+                }.fill(Color.panel)
                 Path { $0.addLines(pts) }.stroke(Color.sky, style: .init(lineWidth: 3, lineJoin: .round))
             }
         }
