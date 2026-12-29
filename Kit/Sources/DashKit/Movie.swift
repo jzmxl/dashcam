@@ -194,7 +194,7 @@ public enum Cutter {
         for (reader, r) in copy { try await reader.fill([r], lanes: lanes, progress: progress) }
 
         let tracks = outs.map { o -> Movie.Track in var t = o.track; t.samples = o.samples; return t }
-        let ftyp = box("ftyp", Data("isom".utf8) + be32(512) + Data("isomiso2mp41".utf8))
+        let ftyp = box("ftyp", Data("isom".utf8), be32(512), Data("isomiso2mp41".utf8))
         let wide = place > 0xF000_0000
         let headSize = Int64(ftyp.count + moov(tracks, base: 0, wide: wide, recorded: recorded).count + (wide ? 16 : 8))
         let fm = FileManager.default, tmp = url.appendingPathExtension("part")
@@ -202,8 +202,10 @@ public enum Cutter {
         guard fm.createFile(atPath: tmp.path, contents: nil) else { throw CameraError.noSpace }
         let h = try FileHandle(forWritingTo: tmp)
         do {
-            try h.write(contentsOf: ftyp + moov(tracks, base: headSize, wide: wide, recorded: recorded))
-            try h.write(contentsOf: wide ? be32(1) + Data("mdat".utf8) + be64(place + 16) : be32(Int(place) + 8) + Data("mdat".utf8))
+            try h.write(contentsOf: ftyp)
+            try h.write(contentsOf: moov(tracks, base: headSize, wide: wide, recorded: recorded))
+            let mdat = Data("mdat".utf8)
+            try h.write(contentsOf: wide ? join([be32(1), mdat, be64(place + 16)]) : join([be32(Int(place) + 8), mdat]))
             for (reader, r) in copy {
                 var at = r.lowerBound
                 while at < r.upperBound {
@@ -224,9 +226,13 @@ public enum Cutter {
     // MARK: Writing the index
 
     static func be32(_ v: Int) -> Data { Data([24, 16, 8, 0].map { UInt8(truncatingIfNeeded: v >> $0) }) }
-    static func be64(_ v: Int64) -> Data { be32(Int(v >> 32)) + be32(Int(v & 0xffffffff)) }
-    static func box(_ tag: String, _ body: Data) -> Data { be32(body.count + 8) + Data(tag.utf8) + body }
-    private static func table(_ rows: [[Int]]) -> Data { var d = be32(0) + be32(rows.count); d.reserveCapacity(8 + rows.count * 12); for r in rows { for v in r { d.append(be32(v)) } }; return d }
+    static func be64(_ v: Int64) -> Data { join([be32(Int(v >> 32)), be32(Int(v & 0xffffffff))]) }
+    static func join(_ parts: [Data]) -> Data { var d = Data(); for p in parts { d.append(p) }; return d }
+    static func box(_ tag: String, _ parts: Data...) -> Data {
+        let body = join(parts)
+        return join([be32(body.count + 8), Data(tag.utf8), body])
+    }
+    private static func table(_ rows: [[Int]]) -> Data { var d = join([be32(0), be32(rows.count)]); d.reserveCapacity(8 + rows.count * 12); for r in rows { for v in r { d.append(be32(v)) } }; return d }
     private static func runs(_ v: [Int]) -> [[Int]] {
         var out: [[Int]] = []
         for x in v { if let l = out.last, l[1] == x { out[out.count - 1][0] += 1 } else { out.append([1, x]) } }
@@ -237,13 +243,14 @@ public enum Cutter {
         let when = Int(recorded.timeIntervalSince1970) + 2_082_844_800
         func ms(_ t: Movie.Track) -> Int { Int(Double(t.end) / Double(t.scale) * 1000) }
         let longest = tracks.map(ms).max() ?? 0
-        let unity = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000].map(be32).reduce(Data(), +)
-        var body = box("mvhd", be32(0) + be32(when) + be32(when) + be32(1000) + be32(longest) + be32(0x10000) + Data([1, 0]) + Data(count: 10) + unity + Data(count: 24) + be32(tracks.count + 1))
+        let matrix: [Int] = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000]
+        let unity = join(matrix.map(be32))
+        var body = box("mvhd", be32(0), be32(when), be32(when), be32(1000), be32(longest), be32(0x10000), Data([1, 0]), Data(count: 10), unity, Data(count: 24), be32(tracks.count + 1))
         for (n, t) in tracks.enumerated() {
             // Keep the original header (size, rotation) but with our number, date and length.
             let old = Bytes(t.tkhd), v1 = old.d.count > 8 && old.d[8] == 1
-            let tkhd = box("tkhd", be32(7) + be32(when) + be32(when) + be32(n + 1) + be32(0) + be32(ms(t)) + Data(old.d[(v1 ? 44 : 32)...]))
-            let mdhd = box("mdhd", be32(0) + be32(when) + be32(when) + be32(t.scale) + be32(Int(t.end)) + t.language + Data(count: 2))
+            let tkhd = box("tkhd", be32(7), be32(when), be32(when), be32(n + 1), be32(0), be32(ms(t)), Data(old.d[(v1 ? 44 : 32)...]))
+            let mdhd = box("mdhd", be32(0), be32(when), be32(when), be32(t.scale), be32(Int(t.end)), t.language, Data(count: 2))
             // One chunk per unbroken stretch, up to 64 frames.
             var chunks: [(Int64, Int)] = [], next: Int64 = -1
             for s in t.samples {
@@ -252,18 +259,22 @@ public enum Cutter {
             }
             var stsc: [[Int]] = []
             for (i, c) in chunks.enumerated() where stsc.last?[1] != c.1 { stsc.append([i + 1, c.1, 1]) }
-            var stbl = box("stsd", t.stsd) + box("stts", table(runs(t.samples.map(\.length))))
+            var stbl = join([box("stsd", t.stsd), box("stts", table(runs(t.samples.map(\.length))))])
             if t.samples.contains(where: { $0.shift != 0 }) {
                 var c = table(runs(t.samples.map(\.shift))); if t.samples.contains(where: { $0.shift < 0 }) { c[0] = 1 }
-                stbl += box("ctts", c)
+                stbl.append(box("ctts", c))
             }
-            if !t.samples.allSatisfy(\.key) { stbl += box("stss", table(t.samples.indices.filter { t.samples[$0].key }.map { [$0 + 1] })) }
-            stbl += box("stsc", table(stsc))
-            var sizes = be32(0) + be32(0) + be32(t.samples.count); for s in t.samples { sizes.append(be32(s.size)) }
-            stbl += box("stsz", sizes)
-            var off = be32(0) + be32(chunks.count); for c in chunks { off.append(wide ? be64(c.0 + base) : be32(Int(c.0 + base))) }
-            stbl += box(wide ? "co64" : "stco", off)
-            body += box("trak", tkhd + box("mdia", mdhd + t.hdlr + box("minf", t.media + t.dinf + box("stbl", stbl))))
+            if !t.samples.allSatisfy(\.key) {
+                let keys: [[Int]] = t.samples.indices.filter { t.samples[$0].key }.map { [$0 + 1] }
+                stbl.append(box("stss", table(keys)))
+            }
+            stbl.append(box("stsc", table(stsc)))
+            var sizes = join([be32(0), be32(0), be32(t.samples.count)]); for s in t.samples { sizes.append(be32(s.size)) }
+            stbl.append(box("stsz", sizes))
+            var off = join([be32(0), be32(chunks.count)]); for c in chunks { off.append(wide ? be64(c.0 + base) : be32(Int(c.0 + base))) }
+            stbl.append(box(wide ? "co64" : "stco", off))
+            let minf = box("minf", t.media, t.dinf, box("stbl", stbl))
+            body.append(box("trak", tkhd, box("mdia", mdhd, t.hdlr, minf)))
         }
         return box("moov", body)
     }
