@@ -35,7 +35,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: ipa, path: 'out/*.ipa', retention-days: 7 }
 
+  # Only when a person presses "Run workflow", so an untested build never goes out by itself.
   publish:
+    if: github.event_name == 'workflow_dispatch'
     needs: [tests, app]
     runs-on: ubuntu-latest
     steps:

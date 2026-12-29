@@ -15,10 +15,17 @@
 - Web page or Home Assistant relay: a page can't open the camera's live stream, and a relay needs hardware in the car.
 
 **Rules**
-- Never delete anything on the camera.
+- Delete from the camera only after the person confirms that clip, and never one that is still being saved. Nothing automatic deletes from the camera.
+- Clear a clip from the iPhone only after its copy on the NAS has been checked, and never a locked one.
 - Never pause recording unless the person turns that on, and always turn it back.
-- The pairing key stays in the Keychain. No key, Wi-Fi name or password in this repo, in a report or in a log.
+- The pairing key, Home Assistant token and NAS sign-in stay in the Keychain. No key, Wi-Fi name or password in this repo, in a report or in a log.
 
 **Not known until it meets a real A810:** real speed with several connections, where the file index sits, the HEVC tag, the live stream's codec. The Check screen reports all four.
 
-**Not now:** maps (this model doesn't share its GPS log), remote viewing over 4G (70mai's own service), settings, deleting.
+**Version 2**
+- Routes come from the phone while driving, or from Home Assistant's history of the car. The camera doesn't share its own GPS log.
+- Hard braking is worked out from routes the phone recorded. Home Assistant's points are too far apart. Near misses can't be told apart reliably, so they aren't offered.
+- Detection, plate reading and blurring run on the phone. Parking clips are labelled person, movement or nothing seen; it is a hint, and nothing is hidden for good.
+- Camera settings follow other 70mai models, so each is read back after it is changed.
+
+**Not now:** remote viewing over 4G (70mai's own service).

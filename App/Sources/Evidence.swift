@@ -122,14 +122,16 @@ struct EvidenceScreen: View {
                     TextField("Your registration (optional)", text: $mine).textInputAutocapitalization(.characters).autocorrectionDisabled()
                     TextField("Other registration (optional)", text: $form.theirs).textInputAutocapitalization(.characters).autocorrectionDisabled()
                 } footer: { Text("Makes a .zip with the clips, still pictures and a PDF summary.") }
-                Section {
-                    if let s = packer.step { HStack(spacing: 12) { ProgressView(); Text(s) } }
-                    else if let p = packer.pack { ShareLink(item: p) { Label("Share the pack", systemImage: "square.and.arrow.up") } }
-                    Button { form.mine = mine; Task { await packer.make(all, form, fix) } } label: { Text(packer.pack == nil ? "Make the pack" : "Make it again").frame(maxWidth: .infinity) }.buttonStyle(Pill(fill: .sky, ink: .ink, height: 52, wide: true)).listRowInsets(EdgeInsets()).listRowBackground(Color.clear).disabled(packer.step != nil)
-                    if let p = packer.problem { Text(p).foregroundStyle(Color.coral) }
-                }
             }.scrollContentBackground(.hidden).background(Color.night).navigationTitle("Evidence pack").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
+            .bottomBar {
+                if let p = packer.problem { Text(p).font(.subheadline).foregroundStyle(Color.coral) }
+                if let s = packer.step { HStack(spacing: 12) { ProgressView(); Text(s) }.frame(minHeight: 52) }
+                else {
+                    if let p = packer.pack { ShareLink(item: p) { Label("Share the pack", systemImage: "square.and.arrow.up") }.buttonStyle(Pill(fill: .sky, ink: .ink, height: 52, wide: true)) }
+                    Button(packer.pack == nil ? "Make the pack" : "Make it again") { form.mine = mine; Task { await packer.make(all, form, fix) } }.buttonStyle(Pill(fill: packer.pack == nil ? .sky : .raised, ink: packer.pack == nil ? .ink : .white, height: 52, wide: true))
+                }
+            }
             .task {
                 guard let j = all.first else { return }
                 fix = routes.place(j.recorded.addingTimeInterval(j.seconds / 2), hub.library.drives)

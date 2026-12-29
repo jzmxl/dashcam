@@ -169,20 +169,22 @@ final class Painter: NSObject, AVVideoCompositing {
         o.alwaysCopiesSampleData = false; reader.add(o)
         guard reader.startReading() else { throw reader.error ?? CameraError.badReply }
         let report: @Sendable (Double) -> Void = { p in Task { @MainActor in self.progress = p } }
-        let job = Task.detached(priority: .userInitiated) { () throws -> Cover in try Self.scan(o, edit, seconds, report) }
+        let job = Task.detached(priority: .userInitiated) { () throws -> Cover in try Self.scan(reader, o, edit, seconds, report) }
         return try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
     }
 
-    nonisolated private static func scan(_ o: AVAssetReaderTrackOutput, _ edit: Edit, _ seconds: Double, _ report: @Sendable (Double) -> Void) throws -> Cover {
+    nonisolated private static func scan(_ reader: AVAssetReader, _ o: AVAssetReaderTrackOutput, _ edit: Edit, _ seconds: Double, _ report: @Sendable (Double) -> Void) throws -> Cover {
         var cover = Cover()
         var next: Double = 0
         var looks = 0
         var bottom: [CGRect] = []
         var top: [CGRect] = []
-        while let s = o.copyNextSampleBuffer() {
+        // Each picture is let go before the next, or a long 4K clip would fill the memory.
+        while try autoreleasepool(invoking: { () throws -> Bool in
+            guard let s = o.copyNextSampleBuffer() else { return false }
             try Task.checkCancellation()
             let t: Double = CMSampleBufferGetPresentationTimeStamp(s).seconds
-            guard t >= next, let picture = CMSampleBufferGetImageBuffer(s) else { continue }
+            guard t >= next, let picture = CMSampleBufferGetImageBuffer(s) else { return true }
             next = t + 0.16; looks += 1
             let face = VNDetectFaceRectanglesRequest()
             let text = VNRecognizeTextRequest()
@@ -203,7 +205,10 @@ final class Painter: NSObject, AVVideoCompositing {
                 } else if edit.hidePlates, words.contains(where: { Plate.maybe($0) }) { boxes.append(grow(q, 0.15, 0.4)) }
             }
             cover.moving.append((t: t, boxes: boxes)); report(t / max(0.1, seconds))
-        }
+            return true
+        }) {}
+        // The reader has to outlive its output, and a clip that stops part way must not pass as checked.
+        if reader.status == .failed { throw reader.error ?? CameraError.badReply }
         // Seen more than once, so a passing road sign at the edge doesn't count.
         for group in [bottom, top] where group.count >= 2 {
             var all = group[0]
@@ -274,29 +279,33 @@ struct EditScreen: View {
                 Section {
                     Toggle("Blur faces", isOn: $edit.hideFaces); Toggle("Blur number plates", isOn: $edit.hidePlates); Toggle("Blur the speed and location stamp", isOn: $edit.hideStamp)
                 } footer: { Text("Done on this iPhone. It can miss things, so watch the result before you share it. Your saved clip stays as it was.") }
-                Section {
-                    if let s = studio.step {
-                        VStack(alignment: .leading, spacing: 8) { Text(s); ProgressView(value: studio.progress).tint(.sky) }
-                        Button("Stop", role: .destructive) { work?.cancel() }
-                    } else if let f = finished {
-                        Label("Added to Saved", systemImage: "checkmark")
-                        if let n = studio.note { Text(n).font(.subheadline).foregroundStyle(Color.soft) }
-                        ShareLink(item: f) { Label("Share", systemImage: "square.and.arrow.up") }
-                        Button("Make another") { finished = nil }
-                    } else {
-                        Button { go() } label: { Text(jobs.count > 1 ? "Join clips" : "Make video").frame(maxWidth: .infinity) }.buttonStyle(Pill(fill: .sky, ink: .ink, height: 52, wide: true)).listRowInsets(EdgeInsets()).listRowBackground(Color.clear).disabled(jobs.count == 1 && edit == Edit())
-                    }
-                    if let p = studio.problem { Text(p).foregroundStyle(Color.coral) }
-                }
             }.scrollContentBackground(.hidden).background(Color.night).navigationTitle(jobs.count > 1 ? "Join clips" : "Edit and share").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { work?.cancel(); dismiss() } } }
             .interactiveDismissDisabled(studio.step != nil)
+            .bottomBar { bar }
             .task(id: edit) { await preview() }
             .onAppear {
                 #if DEBUG
-                if Launch.value("-screen") == "edit" { edit.layout = .corner; edit.size = .p1080; if Launch.value("-make") != nil { edit.hidePlates = true; edit.hideFaces = true; go() } }
+                if Launch.value("-screen") == "join", Launch.value("-make") != nil { go() }
+                if Launch.value("-screen") == "edit" { if partner != nil { edit.layout = .corner }; edit.size = .p1080; if Launch.value("-make") != nil { edit.hidePlates = true; edit.hideFaces = true; edit.hideStamp = true; go() } }
                 #endif
             }
+        }
+    }
+    @ViewBuilder private var bar: some View {
+        if let p = studio.problem { Text(p).font(.subheadline).foregroundStyle(Color.coral) }
+        if let s = studio.step {
+            Text(s).font(.subheadline)
+            HStack(spacing: 16) { ProgressView(value: studio.progress).tint(.sky); Button("Stop") { work?.cancel() }.frame(minHeight: 48) }
+        } else if let f = finished {
+            Label("Added to Saved", systemImage: "checkmark").font(.body.weight(.semibold))
+            if let n = studio.note { Text(n).font(.subheadline).foregroundStyle(Color.soft) }
+            HStack(spacing: 12) {
+                ShareLink(item: f) { Label("Share", systemImage: "square.and.arrow.up") }.buttonStyle(Pill(fill: .sky, ink: .ink, wide: true))
+                Button("Make another") { finished = nil }.buttonStyle(Pill(wide: true))
+            }
+        } else {
+            Button(jobs.count > 1 ? "Join clips" : "Make video") { go() }.buttonStyle(Pill(fill: .sky, ink: .ink, height: 52, wide: true)).disabled(jobs.count == 1 && edit == Edit())
         }
     }
     private func preview() async {

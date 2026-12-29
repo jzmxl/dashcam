@@ -1,14 +1,14 @@
 """Draws the made-up footage used for testing. Nothing here is real. Usage: footage.py OUT"""
 import math, os, subprocess, sys
 from concurrent.futures import ProcessPoolExecutor
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 W, H, S, FPS, LOOP = 1280, 720, 2, 12, 10
 
 def mix(a, b, t): return tuple(int(x + (y - x) * t) for x, y in zip(a, b))
 def sky(d, top, low, hz):
     for y in range(0, hz, 4): d.rectangle([0, y, W * S, y + 4], fill=mix(top, low, y / hz))
 
-def car(d, cx, by, w, body, lamp, glass=(32, 42, 54), plate=(242, 207, 80)):
+def car(d, cx, by, w, body, lamp, glass=(32, 42, 54), plate=(242, 207, 80), words=''):
     u = w / 100
     def r(x0, y0, x1, y1, c, rad=0): d.rounded_rectangle([cx + x0 * u, by + y0 * u, cx + x1 * u, by + y1 * u], rad * u, fill=c)
     d.ellipse([cx - 58 * u, by - 8 * u, cx + 58 * u, by + 6 * u], fill=(28, 30, 34))
@@ -17,6 +17,7 @@ def car(d, cx, by, w, body, lamp, glass=(32, 42, 54), plate=(242, 207, 80)):
     d.polygon([(cx - 29 * u, by - 73 * u), (cx + 29 * u, by - 73 * u), (cx + 39 * u, by - 48 * u), (cx - 39 * u, by - 48 * u)], fill=glass)
     r(-50, -50, 50, -10, body, 8); r(-50, -22, 50, -10, mix(body, (0, 0, 0), .3), 4)
     r(-47, -44, -28, -32, lamp, 3); r(28, -44, 47, -32, lamp, 3); r(-15, -30, 15, -20, plate, 1)
+    if words: d.text((cx, by - 25 * u), words, font=ImageFont.load_default(max(8, 6.4 * u)), fill=(20, 20, 20), anchor='mm', stroke_width=max(0, int(u * .12)), stroke_fill=(20, 20, 20))
 
 def road(t, front, brake=False):
     im = Image.new('RGB', (W * S, H * S)); d = ImageDraw.Draw(im); w, h = W * S, H * S; hz = int(h * .5); vx = w * .5
@@ -41,10 +42,11 @@ def road(t, front, brake=False):
             d.rectangle([x - u * .03, y - u * .55, x + u * .03, y], fill=(66, 54, 46))
             g = mix((44, 84, 62), (120, 140, 140), min(1, z / 45))
             d.ellipse([x - u * .3, y - u * 1.15, x + u * .3, y - u * .4], fill=g); d.ellipse([x - u * .2, y - u * 1.35, x + u * .22, y - u * .8], fill=mix(g, (255, 255, 255), .08))
-    z = 5.2 + .8 * math.sin(t * 2 * math.pi / LOOP)
+    z = (2.3 if front else 5.2) + (.2 if front else .8) * math.sin(t * 2 * math.pi / LOOP)
     if brake: z = 6.2 - 4.3 * min(1, max(0, (t - 1.5) / 4)) if t < 7 else 1.9
-    if front: car(d, px(.5 if not brake else .22, z), py(z), w * .4 / z * 1.05, (168, 42, 46), (255, 104, 84) if brake and t > 1.5 else (214, 60, 52))
+    if front: car(d, px(.5 if not brake else .22, z), py(z), w * .4 / z * 1.05, (168, 42, 46), (255, 104, 84) if brake and t > 1.5 else (214, 60, 52), words='TE57 CAR')
     else: car(d, px(-.5, z + 1), py(z + 1), w * .4 / z, (226, 230, 234), (255, 246, 210), plate=(240, 240, 240))
+    d.text((40, h - 30), '70mai A810  42 MPH  N52.9445 W1.1950', font=ImageFont.load_default(44), fill=(255, 255, 255), anchor='ls')
     return im
 
 def park(t, front):

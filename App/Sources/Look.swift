@@ -67,3 +67,11 @@ enum Say {
     }
     static func moment(_ d: Date) -> String { "\(day(d)), \(time(d))" }
 }
+
+extension View {
+    /// Keeps the main button in reach below a long list.
+    func bottomBar<B: View>(@ViewBuilder _ b: () -> B) -> some View {
+        let bar = b()
+        return safeAreaInset(edge: .bottom, spacing: 0) { VStack(alignment: .leading, spacing: 10) { bar }.padding(.horizontal, 20).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading).background(Color.night) }
+    }
+}
