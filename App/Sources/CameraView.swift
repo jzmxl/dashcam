@@ -66,6 +66,9 @@ import SwiftUI
             } catch { add(name, error.localizedDescription, false) }
             timer.cancel(); stream.stop()
         }
+        #if DEBUG
+        try? report.write(to: Saver.folder.appendingPathComponent("check.txt"), atomically: true, encoding: .utf8)
+        #endif
     }
 }
 

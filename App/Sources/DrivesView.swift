@@ -29,7 +29,13 @@ struct DrivesView: View {
             .safeAreaInset(edge: .bottom) { if let j = saver.running.first { SavingBar(job: j) { tab = 3 } } }
             .navigationDestination(for: Drive.self) { DriveView(drive: $0) }
         }
-        .onChange(of: hub.library.drives.count) { _ in if Launch.value("-screen") == "drive", path.isEmpty, hub.library.drives.count > 2 { path = [hub.library.drives[1]] } }
+        #if DEBUG
+        .task {
+            guard Launch.value("-screen") == "drive" else { return }
+            while hub.library.drives.count < 3 || hub.link != .ready { try? await Task.sleep(nanoseconds: 200_000_000) }
+            path = [hub.library.drives[1]]
+        }
+        #endif
     }
 
     private func hero(_ d: Drive) -> some View {

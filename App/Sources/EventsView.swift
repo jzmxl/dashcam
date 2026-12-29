@@ -32,7 +32,13 @@ struct EventsView: View {
             .background(Color.night).toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Shot.self) { EventView(shot: $0) }
         }
-        .onChange(of: hub.events.count) { n in if Launch.value("-screen") == "event", path.isEmpty, n > 0 { path = [hub.events[0]] } }
+        #if DEBUG
+        .task {
+            guard Launch.value("-screen") == "event" else { return }
+            while hub.events.isEmpty || hub.link != .ready { try? await Task.sleep(nanoseconds: 200_000_000) }
+            path = [hub.events[0]]
+        }
+        #endif
     }
     private var headline: String { let n = hub.events.filter(hub.isNew).count; return n == 0 ? "Events" : n == 1 ? "1 new event" : "\(n) new events" }
 

@@ -45,7 +45,7 @@ jobs:
           show -screen drives -pair yes; sleep 9; shot pairing; sleep 16; shot drives
           show -screen drive -at 838; sleep 12; shot drive
           show -screen drive -at 838 -still yes; sleep 14; shot cutter
-          show -screen drive -at 838 -save yes; sleep 14; shot saving
+          show -screen drive -at 838 -save yes; sleep 7; shot saving; sleep 9; show -screen drive -at 830; sleep 3; shot quick
           show -screen events; sleep 8; shot events
           show -screen event; sleep 12; shot event
           show -screen live; sleep 9; shot live
@@ -55,7 +55,7 @@ jobs:
           D=$(xcrun simctl get_app_container "$ID" $A data); ls -la "$D/Documents/Saved" | tee out/files.txt; cat "$D/Library/Application Support/saves.json" >> out/files.txt
           curl -s http://127.0.0.1:8099/stats | sed 's/"token": "[^"]*"//;s/"pending": "[^"]*"//' >> out/files.txt
           ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i dashcam >> out/files.txt || true
-          cp "$D"/Documents/Saved/*.mp4 out/ || true
+          cat "$D/Documents/Saved/check.txt" >> out/files.txt || true; cp "$D"/Documents/Saved/*.mp4 out/ || true
           cd out && for f in *.png; do sips -Z 1100 "$f" > /dev/null; done
       - uses: actions/upload-artifact@v4
         if: always()

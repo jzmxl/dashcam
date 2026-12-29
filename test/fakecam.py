@@ -40,7 +40,8 @@ tokens = threading.Lock(); clock = [0.0]
 def pace(n):
     if not A.speed: return
     with tokens:
-        t = max(clock[0], time.time()); clock[0] = t + n / (A.speed * 1e6); wait = clock[0] - time.time()
+        t = max(clock[0], time.time() - .3)  # lets it catch up when the computer oversleeps
+        clock[0] = t + n / (A.speed * 1e6); wait = clock[0] - time.time()
     if wait > 0: time.sleep(wait)
 
 class H(BaseHTTPRequestHandler):

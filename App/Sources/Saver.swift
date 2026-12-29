@@ -130,7 +130,7 @@ struct SaveJob: Codable, Identifiable, Equatable {
             } }
             let took = -began.timeIntervalSinceNow
             if size.toFetch > 10_000_000, took > 2 { hub.measured(Double(size.toFetch) / took, lanes: hub.lanes) }
-            change(j.id) { $0.state = .done(name); $0.total = size.total; $0.got = size.total }
+            change(j.id) { $0.state = .done(name); $0.total = size.total; $0.got = size.total; $0.pieces = j.pieces }
             if addToPhotos { await Self.toPhotos(Self.url(name)) }
         } catch {
             if Task.isCancelled || error is CancellationError { change(j.id) { if $0.state == .saving { $0.state = .queued } }; return }
