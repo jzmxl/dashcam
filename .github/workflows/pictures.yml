@@ -47,8 +47,9 @@ jobs:
           shot() { xcrun simctl io "$ID" screenshot "out/$1.png" 2> /dev/null; }
           show -screen drives -pair yes; sleep 10; shot 01pairing
           show -screen drive -at 838 -still yes $H; sleep 60; shot 31replaybutton
-          for l in chase split trip; do show -screen drive -at 838 -do replay -look $l $H; sleep 50; shot 32$l-1; sleep 4; shot 32$l-2; done
+          for l in chase split trip; do show -screen drive -at 838 -do replay -look $l $H; sleep 26; shot 32$l-1; sleep 5; shot 32$l-2; done
           show -screen drive -at 838 -do replay -look chase -satellite yes $H; sleep 60; shot 33satellite
+          show -screen drives -match yes $H; sleep 25; shot 34drives
           show -screen old $H; sleep 20; shot 34old
           show -screen old -open yes -look split $H; sleep 30; shot 35oldtrip
           for l in chase trip; do show -screen drive -at 838 -do replay -look $l -share yes $H; sleep 45; shot 36share-$l; sleep 60; shot 37shared-$l; done
@@ -89,7 +90,7 @@ jobs:
           D=$(xcrun simctl get_app_container "$ID" $A data); n=$(ls "$D/Documents/Saved" | grep -c "Front and rear" || true); show -screen edit -make yes
           [ -n "$REPLAY" ] || for i in $(seq 90); do sleep 10; [ "$(ls "$D/Documents/Saved" | grep -c "Front and rear" || true)" -gt "$n" ] && break; done; sleep 5; shot 30blurred
           D=$(xcrun simctl get_app_container "$ID" $A data)
-          { ls -la "$D/Documents/Saved"; find /tmp/fakenas -type f -exec ls -la {} +; cat "$D/Documents/Saved/check.txt"; cat "$D/Documents/Saved/edit-error.txt"; cat "$D/Library/Application Support/Journal/seen.json"; echo; curl -s http://127.0.0.1:8099/stats | sed 's/"token": "[^"]*"//;s/"pending": "[^"]*"//'; echo; ls ~/Library/Logs/DiagnosticReports | grep -i dashcam; } > out/files.txt || true
+          { ls -la "$D/Documents/Saved"; find /tmp/fakenas -type f -exec ls -la {} +; cat "$D/Documents/Saved/match.txt"; echo; cat "$D/Documents/Saved/check.txt"; cat "$D/Documents/Saved/edit-error.txt"; cat "$D/Library/Application Support/Journal/seen.json"; echo; curl -s http://127.0.0.1:8099/stats | sed 's/"token": "[^"]*"//;s/"pending": "[^"]*"//'; echo; ls ~/Library/Logs/DiagnosticReports | grep -i dashcam; } > out/files.txt || true
           for f in $(ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i dashcam | head -3); do cp ~/Library/Logs/DiagnosticReports/$f out/crash-$f.txt; done || true
           cp "$D"/Documents/Saved/*.{mp4,zip} out/ || true; cp -r /tmp/dashcam-glance out/ || true
           cd out && for f in *.png; do sips -Z 1100 "$f" > /dev/null; done

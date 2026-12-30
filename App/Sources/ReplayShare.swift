@@ -38,7 +38,7 @@ final class ShareCanvas: UIView {
         stage.look = l; stage.satellite = satellite
         clip.isHidden = l == .trip || !hasClip
         let split = l == .split && hasClip
-        stage.frame = split ? CGRect(x: 0, y: tall, width: w, height: h - tall) : bounds
+        stage.frame = split ? CGRect(x: 0, y: tall, width: w, height: h - tall) : CGRect(origin: .zero, size: Self.size)
         clip.frame = split ? CGRect(x: 0, y: 0, width: w, height: tall) : CGRect(x: w - 130, y: 10, width: 120, height: 67.5)
         clip.layer.cornerRadius = split ? 0 : 8; clip.layer.borderWidth = split ? 0 : 1.5; clip.layer.borderColor = UIColor.white.cgColor
         strip.frame = CGRect(x: 10, y: h - 62, width: w - 20, height: 52)

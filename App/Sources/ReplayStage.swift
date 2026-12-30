@@ -9,7 +9,7 @@ final class ReplayStage: UIView, MKMapViewDelegate {
     private struct Post { let place: Geo, metres: Double, speed: Double, petrol: Bool }
 
     private let map = MKMapView(), car = SCNView(), body = SCNNode(), eye = SCNNode()
-    private let wall = UIView(), sheets = (0..<4).map { _ in CAShapeLayer() }
+    private let wall = UIView(), sheets = (0..<4).map { _ in CAShapeLayer() }, rims = (0..<4).map { _ in CAShapeLayer() }
     var look = ReplayLook.chase { didSet { if look != oldValue { fresh = true; restyle() } } }
     var satellite = false { didSet { if satellite != oldValue { dress() } } }
     /// Asked for the moment to show, with the time since it was last asked. Without it, someone else calls place.
@@ -28,7 +28,7 @@ final class ReplayStage: UIView, MKMapViewDelegate {
         map.showsCompass = false; map.showsScale = false; map.showsBuildings = true
         addSubview(map); addSubview(wall); addSubview(car)
         wall.isUserInteractionEnabled = false; car.isUserInteractionEnabled = false
-        sheets.forEach { wall.layer.addSublayer($0) }
+        (sheets + rims).forEach { wall.layer.addSublayer($0) }
         build(); dress(); restyle()
         addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinch)))
         addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(turn)))
@@ -109,8 +109,8 @@ final class ReplayStage: UIView, MKMapViewDelegate {
         let lat = posts.map(\.place.lat), lon = posts.map(\.place.lon)
         middle = Geo(lat: ((lat.min() ?? 0) + (lat.max() ?? 0)) / 2, lon: ((lon.min() ?? 0) + (lon.max() ?? 0)) / 2)
         reach = posts.map { $0.place.metres(to: middle) }.max() ?? 0
-        // Seen from the side, so the line stretches across the screen's longer way.
-        if let f = posts.first?.place, let l = posts.max(by: { $0.place.metres(to: f) < $1.place.metres(to: f) })?.place { across = Self.bearing(f, l) - 25 }
+        // Seen at a slant, so the line runs corner to corner and its height shows.
+        if let f = posts.first?.place, let l = posts.max(by: { $0.place.metres(to: f) < $1.place.metres(to: f) })?.place { across = Self.bearing(f, l) - 38 }
     }
     private var settled = false
     func mapViewDidFinishRenderingMap(_ m: MKMapView, fullyRendered: Bool) { settled = fullyRendered }
@@ -146,16 +146,16 @@ final class ReplayStage: UIView, MKMapViewDelegate {
         let camera: MKMapCamera
         switch look {
         case .chase:
-            let d = (300 + min(36, m.speed) * 7) * zoom
+            let d = (250 + min(36, m.speed) * 7) * zoom
             camera = MKMapCamera(lookingAtCenter: Self.move(spot, d * 0.13, facing + spin), fromDistance: d, pitch: 66, heading: facing + spin)
         case .split:
             let d = (430 + min(36, m.speed) * 9) * zoom
             camera = MKMapCamera(lookingAtCenter: Self.move(spot, d * 0.05, facing + spin), fromDistance: d, pitch: 48, heading: facing + spin)
         case .trip:
-            orbit += dt * 1.6
+            orbit += dt * 0.12
             // A long trip doesn't fit with any height to it, so the view travels along instead.
-            let whole = max(700, reach * 3.5), d = min(26_000, whole) * zoom, c = whole > 26_000 ? spot : middle
-            camera = MKMapCamera(lookingAtCenter: .init(latitude: c.lat, longitude: c.lon), fromDistance: d, pitch: 58, heading: across + orbit + spin)
+            let whole = max(700, reach * max(3, 3.1 * Double(bounds.height / bounds.width))), d = min(26_000, whole) * zoom, c = whole > 26_000 ? spot : middle
+            camera = MKMapCamera(lookingAtCenter: .init(latitude: c.lat, longitude: c.lon), fromDistance: d, pitch: 58, heading: across + 13 * sin(orbit) + spin)
         }
         map.camera = camera
         let to = map.camera
@@ -187,29 +187,31 @@ final class ReplayStage: UIView, MKMapViewDelegate {
         }
         let near = scale(0), far = scale(d * 0.3), slope = abs(far.y - near.y) < 1 ? 0 : (far.k - near.k) / (far.y - near.y)
         let lift = sin(Double(c.pitch) * .pi / 180) * d * 0.13 / top, turn = h * .pi / 180
-        var paths = (0..<4).map { _ in CGMutablePath() }
-        var run: [(CGPoint, CGPoint)] = [], kind = -1
-        func close() {
-            if run.count > 1, kind >= 0 {
-                paths[kind].move(to: run[0].0); run.dropFirst().forEach { paths[kind].addLine(to: $0.0) }
-                run.reversed().forEach { paths[kind].addLine(to: $0.1) }; paths[kind].closeSubpath()
-            }
-        }
+        let paths = (0..<4).map { _ in CGMutablePath() }, edges = (0..<4).map { _ in CGMutablePath() }
+        var was: (foot: CGPoint, head: CGPoint)?, kind = -1
         for p in posts {
             let off = (y: (p.place.lat - g.lat) * 111_195, x: (p.place.lon - g.lon) * 111_195 * cos(g.lat * .pi / 180))
             // Nothing behind the viewer.
-            if off.x * sin(turn) + off.y * cos(turn) < -d * 0.6 { close(); run = []; kind = -1; continue }
-            let s = map.convert(.init(latitude: p.place.lat, longitude: p.place.lon), toPointTo: wall)
-            let k = max(0, near.k + (Double(s.y) - near.y) * slope), pair = (s, CGPoint(x: s.x, y: s.y - CGFloat((p.speed + top * 0.04) * lift * k)))
+            if off.x * sin(turn) + off.y * cos(turn) < -d * 0.6 { was = nil; kind = -1; continue }
+            let foot = map.convert(.init(latitude: p.place.lat, longitude: p.place.lon), toPointTo: wall)
+            let k = max(0, near.k + (Double(foot.y) - near.y) * slope), head = CGPoint(x: foot.x, y: foot.y - CGFloat((p.speed + top * 0.04) * lift * k))
             let now = (p.petrol ? 1 : 0) + (p.metres <= gone ? 2 : 0)
-            if now != kind { run.append(pair); close(); run = []; kind = now }
-            run.append(pair)
+            if let w = was {
+                // Every panel is wound the same way round. Otherwise the way back would cancel out the way there.
+                let panel = foot.x >= w.foot.x ? [w.foot, w.head, head, foot] : [foot, head, w.head, w.foot]
+                paths[now].addLines(between: panel); paths[now].closeSubpath()
+                if now != kind { edges[now].move(to: w.head) }
+                edges[now].addLine(to: head)
+            }
+            was = (foot, head); kind = was == nil ? -1 : now
         }
-        close()
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        for (i, l) in sheets.enumerated() { l.path = paths[i]; let u = Self.colour(petrol: i % 2 == 1, done: i > 1); l.fillColor = u.withAlphaComponent(i > 1 ? 0.85 : 0.45).cgColor; l.strokeColor = u.cgColor; l.lineWidth = 1; l.lineJoin = .round }
+        for i in 0..<4 {
+            let u = Self.colour(petrol: i % 2 == 1, done: i > 1)
+            sheets[i].path = paths[i]; sheets[i].fillColor = u.withAlphaComponent(i > 1 ? 0.78 : 0.4).cgColor
+            rims[i].path = edges[i]; rims[i].fillColor = nil; rims[i].strokeColor = u.cgColor; rims[i].lineWidth = 1.5; rims[i].lineJoin = .round
+        }
         CATransaction.commit()
-        paths = []
     }
 
     // MARK: The car

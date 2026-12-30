@@ -65,8 +65,22 @@ extension View {
     static func begin(_ e: Engine) {
         e.door.tab = ["events": 1, "event": 1, "live": 2, "saved": 3, "edit": 3, "evidence": 3, "join": 3][Launch.value("-screen") ?? ""] ?? 0
         if let h = Launch.value("-home") { e.routes.address = h; e.routes.token = "good"; e.routes.tracker = "device_tracker.car"; e.routes.trackerName = "Test Car Location" }
+        if Launch.value("-match") != nil { Task { await match() } }
         if let n = Launch.value("-nas") { var d = NAS.Details(); d.address = n; d.user = "me"; d.password = "p&ss word"; e.backup.details = d; e.backup.on = true }
         if Launch.value("-marks") != nil, e.journal.bookmarks.isEmpty, let d = Calendar.current.date(bySettingHour: 8, minute: 19, second: 40, of: Date().addingTimeInterval(-86400)) { e.journal.add(d, "Nice view over the river") }
+    }
+    /// Takes a real road from Apple, samples it as roughly as the car reports, and sees whether matching finds it again.
+    static func match() async {
+        let out = Saver.folder.appendingPathComponent("match.txt")
+        guard let road = await Directions.ask(Geo(lat: 52.9548, lon: -1.1581), Geo(lat: 52.9095, lon: -1.2420)) else { try? "no directions".write(to: out, atomically: true, encoding: .utf8); return }
+        let began = Date().addingTimeInterval(-3600), even = (0...600).map { Fix(time: began.addingTimeInterval(Double($0)), lat: 0, lon: 0) }
+        var line = Route(road.enumerated().map { Fix(time: began.addingTimeInterval(Double($0) * 10), lat: $1.lat, lon: $1.lon) }).distance
+        guard let t = Track(RoadLine.curve(Route(road.enumerated().map { Fix(time: began.addingTimeInterval(Double($0) * 10), lat: $1.lat, lon: $1.lon) }))) else { return }
+        line = t.distance
+        let n = Int(line / 210), rough = (0...n).map { i -> Fix in let g = t.part(Double(i) * 210, Double(i) * 210 + 1)[0]; return Fix(time: even[0].time.addingTimeInterval(Double(i) * 16), lat: g.lat + Double(i % 3 - 1) * 0.00005, lon: g.lon + Double(i % 2) * 0.00008) }
+        let got = await RoadMatcher.match(Route(rough), limit: 45, ask: Directions.ask)
+        let away = got.line.map { g in road.map { abs($0.lat - g.lat) + abs($0.lon - g.lon) }.min() ?? 1 }.max() ?? 1
+        try? "road \(Int(line)) m, reports \(rough.count), placed \(got.placed), length \(Int(Track(got)?.distance ?? 0)) m, furthest \(away)".write(to: out, atomically: true, encoding: .utf8)
     }
 }
 #endif
