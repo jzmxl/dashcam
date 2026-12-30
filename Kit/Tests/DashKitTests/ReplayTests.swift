@@ -19,7 +19,8 @@ final class ReplayTests: XCTestCase {
     }
     func testPassesThroughEveryPositionAndNeverRunsBackwards() {
         let p = [fix(0, 0, 0), fix(16, 30, 180), fix(32, 210, 230), fix(48, 380, 210), fix(62, 390, 40), fix(80, 600, 10)], t = Track(.curve(Route(p)))!
-        for f in p { let m = t.moment(f.time); XCTAssertLessThan(Geo(lat: m.lat, lon: m.lon).metres(to: Geo(f)), 3) }
+        // On the line exactly, and there within a couple of seconds.
+        for f in p { XCTAssertLessThan(t.line.map { $0.metres(to: Geo(f)) }.min()!, 3); let m = t.moment(f.time); XCTAssertLessThan(Geo(lat: m.lat, lon: m.lon).metres(to: Geo(f)), 30) }
         var last = -1.0
         for s in stride(from: 0.0, through: 80, by: 0.25) { let m = t.moment(at(s)).metres; XCTAssertGreaterThanOrEqual(m, last); last = m }
     }
@@ -30,6 +31,12 @@ final class ReplayTests: XCTestCase {
         let t = Track(.curve(Route(p)))!
         XCTAssertLessThan(t.moment(at(390)).metres - t.moment(at(100)).metres, 12)
         XCTAssertLessThan(t.moment(at(250)).speed, 0.3); XCTAssertLessThan(t.distance, 930)
+    }
+    func testLateReportsDontMakeItLurch() {
+        // A steady 30 mph, heard up to three seconds late.
+        let late = [0.0, 2.5, 0, 0.5, 3, 0, 1, 2.8, 0, 0, 3, 0.2, 0, 2, 0, 1]
+        let t = Track(.curve(Route(late.enumerated().map { fix(Double($0) * 16 + $1, 0, Double($0) * 214) })))!
+        for s in stride(from: 10.0, through: 230, by: 1) { XCTAssertEqual(t.moment(at(s)).speed * 2.237, 30, accuracy: 8) }
     }
     func testPhonePositionsEverySecond() {
         let t = Track(.curve(Route((0...120).map { i in var f = fix(Double(i), Double(i) * 13 + Double(i % 2), 0); f.speed = 13; return f })))!
@@ -52,7 +59,7 @@ final class ReplayTests: XCTestCase {
         XCTAssertEqual(l.placed, 1, accuracy: 0.001)
         XCTAssertLessThan(l.line.map { $0.metres(to: geo(0, 800)) }.min()!, 6, "goes through the corner")
         XCTAssertEqual(t.distance, 1600, accuracy: 25)
-        for f in r.fixes { let m = t.moment(f.time); XCTAssertLessThan(Geo(lat: m.lat, lon: m.lon).metres(to: Geo(f)), 12) }
+        for f in r.fixes { let m = t.moment(f.time); XCTAssertLessThan(Geo(lat: m.lat, lon: m.lon).metres(to: Geo(f)), 16) }
     }
     func testDetoursAreRefused() async {
         let l = await RoadMatcher.match(corner(), limit: 50) { a, b in [a, self.geo(-900, -900), b] }
@@ -100,6 +107,18 @@ final class ReplayTests: XCTestCase {
         XCTAssertNil(Track(.curve(Route([fix(0, 0, 0), fix(16, 0, 200), fix(32, 0, 400)])))!.shareable(250))
     }
 
+    func testOldPositionsHeardAgain() {
+        let f = ISO8601DateFormatter()
+        func place(_ heard: Double, _ y: Double) -> [String: Any] { let g = geo(0, y); return ["entity_id": "device_tracker.car", "state": "not_home", "attributes": ["latitude": g.lat, "longitude": g.lon], "last_updated": f.string(from: at(heard))] }
+        func said(_ heard: Double, _ own: Double) -> [String: Any] { ["state": f.string(from: at(own)), "last_updated": f.string(from: at(heard))] }
+        // 30 m/s throughout. The report at 32 never arrived, so the one from 16 was heard twice, and 48 was heard late.
+        let v = HomeAssistant.read(["a": [place(0, 0), place(16, 480), place(32, 480), place(60, 1440), place(64, 1920), place(80, 2400)], "d": [said(0, 0), said(16, 16), said(60, 48), said(64, 64), said(80, 80)]], ["a", "b", "c", "d"])
+        XCTAssertEqual(v.fixes.map { $0.time.timeIntervalSince(t0) }, [0, 16, 48, 64, 80])
+        let t = Track(.curve(Route(v.fixes)))!
+        for s in stride(from: 3.0, through: 77, by: 1) { XCTAssertEqual(t.moment(at(s)).speed, 30, accuracy: 1) }
+        // With no report times at all, what was heard is all there is.
+        XCTAssertEqual(HomeAssistant.read(["a": [place(0, 0), place(16, 480), place(32, 480)]], ["a", "b", "c", "d"]).fixes.count, 3)
+    }
     func testVisit() async throws {
         guard ProcessInfo.processInfo.environment["DASH_CAM"] != nil else { throw XCTSkip("needs the pretend home") }
         let end = Date().addingTimeInterval(-3600), from = end.addingTimeInterval(-1500), h = HomeAssistant(address: "127.0.0.1", token: "good")!

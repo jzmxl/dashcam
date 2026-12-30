@@ -144,7 +144,10 @@ public struct Moment: Sendable {
 /// A drive that can be asked where the car was at any instant, with no jumps between reports.
 public struct Track: Sendable {
     public let line: [Geo], start: Date, end: Date
-    private let sums: [Double], times: [Double], along: [Double], slope: [Double]
+    private let sums: [Double]
+    /// How far along the car was, every half second.
+    private let ticks: [Double]
+    private static let tick = 0.5
     public var distance: Double { sums.last! }
     public var length: TimeInterval { end.timeIntervalSince(start) }
 
@@ -168,7 +171,31 @@ public struct Track: Sendable {
                 m[i] = (w + v) / under
             }
         }
-        times = t; along = d; slope = m
+        func raw(_ x: Double) -> Double {
+            if x >= t[n - 1] { return d[n - 1] }
+            let i = Track.index(t, x), h = t[i + 1] - t[i], u = (x - t[i]) / h, u2 = u * u, u3 = u2 * u
+            let a: Double = (2 * u3 - 3 * u2 + 1) * d[i], b: Double = (u3 - 2 * u2 + u) * h * m[i]
+            let c: Double = (3 * u2 - 2 * u3) * d[i + 1], e: Double = (u3 - u2) * h * m[i + 1]
+            return a + b + c + e
+        }
+        let count = Int((t[n - 1] / Track.tick).rounded(.up)) + 1
+        let rough = (0..<count).map { raw(Double($0) * Track.tick) }
+        // Reports arrive a second or three out, which would make the car lurch. Averaging nearby moments evens that out
+        // and still never goes backwards. The further apart the reports, the more it takes.
+        let gaps = (0..<n - 1).map { t[$0 + 1] - t[$0] }.sorted(), wide = max(0.8, min(5, gaps[gaps.count / 2] * 0.32)) / Track.tick
+        let reach = Int(wide * 3), weight = (0...reach).map { exp(-Double($0 * $0) / (2 * wide * wide)) }
+        var smooth = rough
+        for i in rough.indices {
+            var sum = rough[i], all = 1.0
+            for k in 1...max(1, reach) where k <= reach {
+                // Past either end, mirrored, so the drive still starts and stops where it did.
+                let lo = i - k >= 0 ? rough[i - k] : 2 * rough[0] - rough[min(count - 1, k - i)]
+                let hi = i + k < count ? rough[i + k] : 2 * rough[count - 1] - rough[max(0, 2 * (count - 1) - i - k)]
+                sum += (lo + hi) * weight[k]; all += 2 * weight[k]
+            }
+            smooth[i] = max(0, min(s.last!, sum / all))
+        }
+        ticks = smooth
     }
 
     private static func index(_ a: [Double], _ x: Double) -> Int {
@@ -177,11 +204,8 @@ public struct Track: Sendable {
         return lo
     }
     private func metres(_ x: Double) -> Double {
-        if x <= 0 { return 0 }; if x >= times.last! { return along.last! }
-        let i = Track.index(times, x), h = times[i + 1] - times[i], t = (x - times[i]) / h, t2 = t * t, t3 = t2 * t
-        let a: Double = (2 * t3 - 3 * t2 + 1) * along[i], b: Double = (t3 - 2 * t2 + t) * h * slope[i]
-        let c: Double = (3 * t2 - 2 * t3) * along[i + 1], d: Double = (t3 - t2) * h * slope[i + 1]
-        return a + b + c + d
+        let k = max(0, x / Track.tick), i = Int(k)
+        return i + 1 < ticks.count ? ticks[i] + (ticks[i + 1] - ticks[i]) * (k - Double(i)) : ticks.last!
     }
     public func point(_ m: Double) -> Geo {
         let m = max(0, min(distance, m)), i = Track.index(sums, m), d = sums[i + 1] - sums[i]
@@ -229,7 +253,7 @@ public enum Trips {
             if !run.isEmpty, x.time.timeIntervalSince(moved) > pause { close() }
             if run.isEmpty {
                 // The last report before setting off can be minutes old. The car hadn't left yet.
-                var p = f[i - 1]; p.time = max(p.time, x.time.addingTimeInterval(-20)); run = [p]
+                var p = f[i - 1]; p.time = max(p.time, x.time.addingTimeInterval(-max(20, Geo(a).metres(to: Geo(x)) / 8))); run = [p]
             }
             run.append(x); moved = x.time; anchor = x
         }
@@ -268,7 +292,9 @@ extension HomeAssistant {
     public func visit(_ tracker: String, from: Date, to: Date) async throws -> Visit {
         var stem = String(tracker.dropFirst("device_tracker.".count)); if stem.hasSuffix("_location") { stem = String(stem.dropLast(9)) }
         let ids = [tracker, "sensor.\(stem)_battery", "sensor.\(stem)_engine_speed", "sensor.\(stem)_car_reported_at"]
-        let lists = try await history(ids, from: from, to: to)
+        return Self.read(try await history(ids, from: from, to: to), ids)
+    }
+    static func read(_ lists: [String: [[String: Any]]], _ ids: [String]) -> Visit {
         func readings(_ id: String) -> [CarLog.Reading] {
             (lists[id] ?? []).compactMap { s in
                 guard let v = (s["state"] as? String).flatMap(Double.init), let t = Self.when(s) else { return nil }
@@ -280,11 +306,14 @@ extension HomeAssistant {
             guard let heard = Self.when(s), let own = (s["state"] as? String).flatMap(Self.date), (0...60).contains(heard.timeIntervalSince(own)) else { return nil }
             return (heard, own)
         }
-        var n = 0
-        let fixes = (lists[tracker] ?? []).compactMap(Self.fix).map { f -> Fix in
+        var n = 0, fixes: [Fix] = [], last: Fix?
+        for f in (lists[ids[0]] ?? []).compactMap(Self.fix) {
             while n < said.count, said[n].0 < f.time.addingTimeInterval(-1.5) { n += 1 }
-            guard n < said.count, said[n].0 <= f.time.addingTimeInterval(1.5) else { return f }
-            var g = f; g.time = said[n].1; return g
+            let own = n < said.count && said[n].0 <= f.time.addingTimeInterval(1.5) ? said[n].1 : nil
+            defer { last = f }
+            // The same place with no newer report is an old one heard again. Counting it would look like braking to a stop.
+            if own == nil, !said.isEmpty, let l = last, l.lat == f.lat, l.lon == f.lon { continue }
+            var g = f; g.time = own ?? f.time; fixes.append(g)
         }
         return Visit(fixes: fixes, log: CarLog(battery: readings(ids[1]), engine: readings(ids[2])))
     }
