@@ -35,6 +35,7 @@ private struct DriveScreen: View {
     @State private var toast: String?
     @State private var lapse: Task<Void, Never>?
     @State private var stripWidth = 350.0
+    @State private var replaying = false
     private enum Sheet: String, Identifiable { case mark, jump, plate; var id: String { rawValue } }
     private let span = 60.0
 
@@ -54,6 +55,7 @@ private struct DriveScreen: View {
             .toolbar(tall == .compact ? .hidden : .visible, for: .navigationBar).toolbar(.hidden, for: .tabBar)
             .toolbar { ToolbarItem(placement: .navigationBarTrailing) { more } }
             .sheet(item: $sheet, content: sheets)
+            .fullScreenCover(isPresented: $replaying) { ReplayScreen(.drive(drive, at: p.position), hub: hub, saver: saver).shared(Engine.shared) }
             .overlay(alignment: .top) { if let t = toast { Text(t).font(.subheadline.weight(.semibold)).padding(.horizontal, 16).padding(.vertical, 10).background(Color.raised, in: Capsule()).padding(.top, 8) } }
             .task(id: routes.routes[drive.id]) { p.stops = await standing() }
             .onAppear(perform: open)
@@ -78,7 +80,9 @@ private struct DriveScreen: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     video.aspectRatio(16 / 9, contentMode: .fit).padding(.horizontal, -20)
-                    transport; working; whole; cutter; place
+                    transport
+                    if routes.route(drive) != nil { Button { p.pause(); replaying = true } label: { Label("Replay on the 3D map", systemImage: "car.rear") }.buttonStyle(Pill(wide: true)) }
+                    working; whole; cutter; place
                 }.padding(.horizontal, 20).padding(.bottom, 16)
             }.safeAreaInset(edge: .bottom) { saveBar }
         }
@@ -99,6 +103,7 @@ private struct DriveScreen: View {
                 case "jump": sheet = .jump
                 case "full": p.full = true
                 case "rear": p.show(.rear)
+                case "replay": p.pause(); replaying = true
                 default: break
                 }
             }

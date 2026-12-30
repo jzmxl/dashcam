@@ -1,6 +1,6 @@
 name: Build
 on:
-  push: { branches: [main], paths-ignore: ['.github/workflows/pictures.yml', 'test/fakecam.py', '**.md'] }
+  push: { branches: [main, replay], paths-ignore: ['.github/workflows/pictures.yml', 'test/fakecam.py', '**.md'] }
   workflow_dispatch:
 permissions: { contents: write }
 concurrency: { group: build, cancel-in-progress: true }

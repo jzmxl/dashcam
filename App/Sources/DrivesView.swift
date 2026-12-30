@@ -10,7 +10,7 @@ struct DrivesView: View {
     @State private var path = NavigationPath()
     @State private var day: Date?
     @State private var picking = false
-    private enum Page: Hashable { case map, log, marks }
+    private enum Page: Hashable { case map, log, marks, old }
     private var shown: [Drive] {
         guard let d = day else { return hub.library.drives }
         return hub.library.drives.filter { Calendar.current.isDate($0.start, inSameDayAs: d) }
@@ -25,6 +25,7 @@ struct DrivesView: View {
                     if let a = hub.alarm { Banner(icon: "exclamationmark.triangle.fill", text: a) }
                     if let p = hub.problem, hub.link == .ready { Banner(icon: "exclamationmark.circle", text: p) }
                     if !hub.library.drives.isEmpty { tools }
+                    if routes.home != nil || !hub.library.drives.isEmpty { replays }
                     if let d = shown.first { NavigationLink(value: Spot(drive: d)) { hero(d) }.buttonStyle(.plain) }
                     ForEach(shown.dropFirst()) { d in NavigationLink(value: Spot(drive: d)) { row(d) }.buttonStyle(.plain) }
                     if hub.library.drives.isEmpty, hub.link == .ready {
@@ -42,6 +43,7 @@ struct DrivesView: View {
                 case .map: MapScreen { path.append($0) }
                 case .log: LogScreen { path.append($0) }
                 case .marks: MarksScreen { path.append($0) }
+                case .old: OldDrives()
                 }
             }
             .sheet(isPresented: $picking) { DayPicker(day: $day, days: Set(hub.library.drives.map { Calendar.current.startOfDay(for: $0.start) })) }
@@ -49,6 +51,7 @@ struct DrivesView: View {
         #if DEBUG
         .task {
             let want = Launch.value("-screen") ?? ""
+            if want == "old" { path.append(Page.old) }
             guard ["drive", "map", "log", "marks"].contains(want) else { return }
             while hub.library.drives.count < 3 || hub.link != .ready { try? await Task.sleep(nanoseconds: 200_000_000) }
             if want == "drive" { path.append(Spot(drive: hub.library.drives[1], at: Launch.value("-at").flatMap { Double($0) } ?? 0)) }
@@ -57,6 +60,15 @@ struct DrivesView: View {
         #endif
     }
 
+    private var replays: some View {
+        NavigationLink(value: Page.old) {
+            HStack(spacing: 12) {
+                Image(systemName: "car.rear").font(.body.weight(.semibold)).foregroundStyle(Color.sky)
+                Text("Replay a drive in 3D").font(.body.weight(.semibold)); Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color.soft)
+            }.padding(.horizontal, 16).frame(minHeight: 52).background(Color.panel, in: RoundedRectangle(cornerRadius: 14)).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
     private var tools: some View {
         VStack(spacing: 4) {
             HStack(spacing: 8) {

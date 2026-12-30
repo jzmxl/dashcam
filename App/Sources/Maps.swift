@@ -211,7 +211,7 @@ struct RouteSettings: View {
                 if found.isEmpty, !routes.tracker.isEmpty { LabeledContent("Using", value: routes.trackerName) }
                 if let n = note ?? routes.problem { Text(n).font(.footnote).foregroundStyle(Color.coral) }
             } header: { Text("Your car in Home Assistant") } footer: { Text("Covers past drives too, as far back as Home Assistant keeps history. In Home Assistant, open your profile, then Security, to make a long-lived access token. It stays in this iPhone's Keychain, and this app only reads.") }
-            Section { Button("Forget all routes", role: .destructive) { routes.forgetAll() } }
+            Section { Button("Forget all routes", role: .destructive) { routes.forgetAll(); ReplayFile.forgetAll() } }
         }.scrollContentBackground(.hidden).background(Color.night).navigationTitle("Routes").navigationBarTitleDisplayMode(.inline)
     }
     private func connect() {
