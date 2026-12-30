@@ -163,21 +163,21 @@ struct ReplayScreen: View {
 private struct Timeline: View {
     @ObservedObject var m: ReplayModel
     var body: some View {
-        GeometryReader { g in
+        let v = m.graph, start = m.start, length = m.length, now = m.now
+        let petrol = m.knowsEngine ? m.log.petrolSpans(m.start, m.end) : [], events = m.jumps.filter { $0.icon == "exclamationmark.triangle" }.map(\.time)
+        return GeometryReader { g in
             Canvas { c, z in
-                let v = m.graph, top = max(20, v.max() ?? 20), w = z.width, h = z.height
-                func x(_ t: Date) -> CGFloat { CGFloat(max(0, min(1, t.timeIntervalSince(m.start) / m.length))) * w }
+                let top = max(20, v.max() ?? 20), w = z.width, h = z.height
+                func x(_ t: Date) -> CGFloat { CGFloat(max(0, min(1, t.timeIntervalSince(start) / length))) * w }
                 var area = Path(); area.move(to: CGPoint(x: 0, y: h))
                 if v.count > 1 { for (i, s) in v.enumerated() { area.addLine(to: CGPoint(x: w * CGFloat(i) / CGFloat(v.count - 1), y: h - 3 - (h - 10) * CGFloat(s / top))) } }
                 area.addLine(to: CGPoint(x: w, y: h)); area.closeSubpath()
                 c.fill(area, with: .color(.deepSky))
-                if m.knowsEngine {
-                    for s in m.log.petrolSpans(m.start, m.end) {
-                        var k = c; k.clip(to: Path(CGRect(x: x(s.start), y: 0, width: max(1, x(s.end) - x(s.start)), height: h))); k.fill(area, with: .color(Color.coral.opacity(0.75)))
-                    }
+                for s in petrol {
+                    var k = c; k.clip(to: Path(CGRect(x: x(s.start), y: 0, width: max(1, x(s.end) - x(s.start)), height: h))); k.fill(area, with: .color(Color.coral.opacity(0.75)))
                 }
-                for j in m.jumps where j.icon == "exclamationmark.triangle" { c.fill(Path(roundedRect: CGRect(x: x(j.time) - 2, y: 0, width: 4, height: h), cornerRadius: 2), with: .color(.coral)) }
-                c.fill(Path(roundedRect: CGRect(x: min(w - 3, max(0, x(m.now) - 1.5)), y: 0, width: 3, height: h), cornerRadius: 1.5), with: .color(.white))
+                for t in events { c.fill(Path(roundedRect: CGRect(x: x(t) - 2, y: 0, width: 4, height: h), cornerRadius: 2), with: .color(.coral)) }
+                c.fill(Path(roundedRect: CGRect(x: min(w - 3, max(0, x(now) - 1.5)), y: 0, width: 3, height: h), cornerRadius: 1.5), with: .color(.white))
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
