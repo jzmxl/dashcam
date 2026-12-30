@@ -89,6 +89,12 @@ final class ClipFeed: NSObject, AVAssetResourceLoaderDelegate {
     }
 
     var moment: Date { drive.start.addingTimeInterval(position) }
+    /// The position at this very instant, finer than the ten updates a second.
+    var live: TimeInterval {
+        guard index >= 0, !seeking, loading == nil, feed != nil else { return position }
+        let t = player.currentTime().seconds
+        return t.isFinite ? drive.position(of: index, offset: t + drive.shots[index].lag(side)) : position
+    }
     private func tick(_ t: Double) {
         guard index >= 0, !seeking, loading == nil, t.isFinite else { return }
         position = drive.position(of: index, offset: t + drive.shots[index].lag(side))

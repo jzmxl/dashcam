@@ -221,6 +221,26 @@ public struct Track: Sendable {
         return Moment(lat: p.lat, lon: p.lon, heading: heading(m), speed: b > a ? (metres(b) - metres(a)) / (b - a) : 0, metres: m)
     }
 
+    public func metres(at t: Date) -> Double { metres(t.timeIntervalSince(start)) }
+    /// The road between two distances along the drive.
+    public func part(_ a: Double, _ b: Double) -> [Geo] {
+        guard b > a else { return [] }
+        let i = Track.index(sums, max(0, a)) + 1, j = Track.index(sums, min(distance, b))
+        return [point(a)] + (i <= j ? Array(line[i...j]) : []) + [point(b)]
+    }
+    /// Where it stood for a quarter of a minute or more, not counting before setting off or after arriving.
+    public var stops: [DateInterval] {
+        var out: [DateInterval] = [], from: Double?
+        for x in stride(from: 0.0, through: length, by: 1) {
+            let still = metres(x + 1) - metres(x - 1) < 1.2
+            if still { if from == nil { from = x } } else if let f = from {
+                if f > 3, x - f >= 15 { out.append(DateInterval(start: start.addingTimeInterval(f), end: start.addingTimeInterval(x))) }
+                from = nil
+            }
+        }
+        return out
+    }
+
     /// The longest stretch that stays this far from where the drive began and ended.
     public func shareable(_ clear: Double) -> ClosedRange<Date>? {
         let a = line[0], b = line.last!, step = max(0.5, length / 6000)
@@ -315,7 +335,25 @@ extension HomeAssistant {
             if own == nil, !said.isEmpty, let l = last, l.lat == f.lat, l.lon == f.lon { continue }
             var g = f; g.time = own ?? f.time; fixes.append(g)
         }
-        return Visit(fixes: fixes, log: CarLog(battery: readings(ids[1]), engine: readings(ids[2])))
+        return Visit(fixes: Self.steady(fixes), log: CarLog(battery: readings(ids[1]), engine: readings(ids[2])))
+    }
+    /// Puts right a report whose time is plainly off: a crawl then a leap, or the reverse, in the middle of steady driving.
+    /// The place is kept, as it's still somewhere the car went.
+    static func steady(_ raw: [Fix]) -> [Fix] {
+        var f = raw.sorted { $0.time < $1.time }
+        guard f.count > 4 else { return f }
+        func far(_ a: Int, _ b: Int) -> Double { Geo(f[a]).metres(to: Geo(f[b])) }
+        func pace(_ a: Int, _ b: Int) -> Double { far(a, b) / max(0.5, f[b].time.timeIntervalSince(f[a].time)) }
+        for _ in 0..<3 {
+            for i in 2..<f.count - 2 {
+                let one = far(i - 1, i), two = far(i, i + 1), gap = f[i + 1].time.timeIntervalSince(f[i - 1].time)
+                guard gap < 70, one + two > 0 else { continue }
+                let across = (one + two) / max(1, gap), before = pace(i - 1, i), after = pace(i, i + 1)
+                let calm = across > 6 && min(abs(pace(i - 2, i - 1) - across), abs(pace(i + 1, i + 2) - across)) < across * 0.2
+                if calm, min(before, after) < across * 0.8, max(before, after) > across * 1.2 { f[i].time = f[i - 1].time.addingTimeInterval(gap * one / (one + two)) }
+            }
+        }
+        return f
     }
     static func when(_ s: [String: Any]) -> Date? { (s["last_updated"] as? String ?? s["last_changed"] as? String).flatMap(date) }
 }

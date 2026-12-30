@@ -30,6 +30,7 @@ final class ReplayTests: XCTestCase {
         p.append(fix(416, 900, 0))
         let t = Track(.curve(Route(p)))!
         XCTAssertLessThan(t.moment(at(390)).metres - t.moment(at(100)).metres, 12)
+        XCTAssertEqual(t.stops.count, 1); XCTAssertGreaterThan(t.stops[0].duration, 250)
         XCTAssertLessThan(t.moment(at(250)).speed, 0.3); XCTAssertLessThan(t.distance, 930)
     }
     func testLateReportsDontMakeItLurch() {
@@ -70,6 +71,11 @@ final class ReplayTests: XCTestCase {
         let c = Count()
         let l = await RoadMatcher.match(corner(), limit: 3) { _, _ in await c.up(); return nil }
         let n = await c.n; XCTAssertEqual(n, 3); XCTAssertNotNil(Track(l)); XCTAssertEqual(l.placed, 0)
+    }
+    func testPartOfTheRoad() {
+        let t = Track(.curve(corner()))!, p = t.part(300, 900)
+        XCTAssertEqual(zip(p, p.dropFirst()).reduce(0) { $0 + $1.0.metres(to: $1.1) }, 600, accuracy: 0.5)
+        XCTAssertTrue(t.part(5, 5).isEmpty); XCTAssertEqual(t.part(0, t.distance).count, t.line.count + 1, accuracy: 1)
     }
     func testRoadLineSurvivesSaving() throws {
         let l = RoadLine.curve(corner()); XCTAssertEqual(try JSONDecoder().decode(RoadLine.self, from: JSONEncoder().encode(l)), l)
@@ -118,6 +124,15 @@ final class ReplayTests: XCTestCase {
         for s in stride(from: 3.0, through: 77, by: 1) { XCTAssertEqual(t.moment(at(s)).speed, 30, accuracy: 1) }
         // With no report times at all, what was heard is all there is.
         XCTAssertEqual(HomeAssistant.read(["a": [place(0, 0), place(16, 480), place(32, 480)]], ["a", "b", "c", "d"]).fixes.count, 3)
+    }
+    func testWrongTimesArePutRight() {
+        var p = (0...8).map { fix(Double($0) * 16, 0, Double($0) * 480) }
+        p[4].time = at(4 * 16 + 11)
+        XCTAssertEqual(HomeAssistant.steady(p)[4].time.timeIntervalSince(t0), 64, accuracy: 0.5)
+        // A real stop at lights stays.
+        let stop = [0.0, 200, 400, 400, 400, 600, 800].enumerated().map { fix(Double($0) * 16, 0, $1) }
+        XCTAssertEqual(HomeAssistant.steady(stop), stop)
+        XCTAssertTrue(HomeAssistant.steady([]).isEmpty); XCTAssertEqual(HomeAssistant.steady([fix(0, 0, 0)]).count, 1)
     }
     func testVisit() async throws {
         guard ProcessInfo.processInfo.environment["DASH_CAM"] != nil else { throw XCTSkip("needs the pretend home") }
