@@ -61,6 +61,12 @@ public struct HomeAssistant: Sendable {
         let j = try await get("/api/history/period/\(start)?end_time=\(end)&filter_entity_id=\(tracker)&significant_changes_only=0")
         return Route(((j as? [[[String: Any]]])?.first ?? []).compactMap(Self.fix))
     }
+    /// Every recorded state of several entities, by name.
+    func history(_ ids: [String], from: Date, to: Date) async throws -> [String: [[String: Any]]] {
+        let f = ISO8601DateFormatter(), start = f.string(from: from.addingTimeInterval(-60)), end = f.string(from: to.addingTimeInterval(60))
+        let j = try await get("/api/history/period/\(start)?end_time=\(end)&filter_entity_id=\(ids.joined(separator: ","))&significant_changes_only=0")
+        return Dictionary(((j as? [[[String: Any]]]) ?? []).compactMap { l in (l.first?["entity_id"] as? String).map { ($0, l) } }, uniquingKeysWith: { a, _ in a })
+    }
     static func fix(_ s: [String: Any]) -> Fix? {
         guard let a = s["attributes"] as? [String: Any], let la = (a["latitude"] as? NSNumber)?.doubleValue, let lo = (a["longitude"] as? NSNumber)?.doubleValue,
               let t = (s["last_updated"] as? String ?? s["last_changed"] as? String).flatMap(date) else { return nil }

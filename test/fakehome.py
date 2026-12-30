@@ -20,8 +20,16 @@ class HA(Base):
         if u.path.startswith('/api/history/period/'):
             p = lambda s: dt.datetime.fromisoformat(s.replace('Z', '+00:00')).astimezone().replace(tzinfo=None)
             q = U.parse_qs(u.query); t, e = p(U.unquote(u.path.split('/')[-1])), min(p(q['end_time'][0]), dt.datetime.now()); L = []
+            ids = q['filter_entity_id'][0].split(',')
             while t < e: L.append(car(t)); t += dt.timedelta(seconds=16)
-            return self.out([L])
+            def says(name, every, f):
+                R = []; x = p(U.unquote(u.path.split('/')[-1]))
+                while x < e: R.append({'entity_id': 'sensor.car_' + name, 'state': f(x), 'attributes': {}, 'last_updated': x.astimezone(dt.timezone.utc).isoformat(timespec='microseconds')}); x += dt.timedelta(seconds=every)
+                return R
+            m = lambda x: x.minute % 30 + x.second / 60
+            more = {'sensor.car_battery': lambda: says('battery', 120, lambda x: str(round(92 - m(x) * .7, 1))), 'sensor.car_engine_speed': lambda: says('engine_speed', 60, lambda x: '2640.0' if 5 <= m(x) < 10 or 18 <= m(x) < 22 else '0.0'),
+                    'sensor.car_car_reported_at': lambda: says('car_reported_at', 16, lambda x: (x - dt.timedelta(seconds=4)).astimezone(dt.timezone.utc).isoformat(timespec='seconds'))}
+            return self.out(([L] if 'device_tracker.car' in ids else []) + [more[i]() for i in ids if i in more])
         self.out({}, 404)
 class DSM(Base):
     def do_POST(self):
