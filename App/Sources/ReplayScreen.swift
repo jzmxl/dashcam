@@ -21,7 +21,7 @@ struct ReplayScreen: View {
             panel
         }
         .background(Color.night.ignoresSafeArea()).preferredColorScheme(.dark).statusBarHidden(wide)
-        .onAppear(perform: open).onDisappear { m.close(); UIApplication.shared.isIdleTimerDisabled = false }
+        .onAppear(perform: open).onDisappear { if sharing { return }; m.close(); UIApplication.shared.isIdleTimerDisabled = false }
         .sheet(isPresented: $lining) { LineUp(shift: $m.shift).presentationDetents([.height(300)]) }
         .fullScreenCover(isPresented: $sharing) { ShareReplay(model: m, hub: hub).shared(Engine.shared) }
     }

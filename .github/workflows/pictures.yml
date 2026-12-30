@@ -1,7 +1,7 @@
 name: Pictures
 # Opens the app on a simulated iPhone with the pretend camera. Tries several kinds of Mac, as some are often all busy.
 on:
-  push: { branches: [main, replay] }
+  push: { branches: [main] }
   workflow_dispatch:
 concurrency: { group: pictures, cancel-in-progress: true }
 env:

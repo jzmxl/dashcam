@@ -15,6 +15,9 @@ final class ReplayStage: UIView, MKMapViewDelegate {
     /// Asked for the moment to show, with the time since it was last asked. Without it, someone else calls place.
     var tick: ((Double) -> Date)?
     var version = -1
+    /// Room kept at the bottom, so Apple's credit stays in view above anything laid over the map.
+    var foot: CGFloat = 0 { didSet { map.layoutMargins = UIEdgeInsets(top: 0, left: 8, bottom: foot, right: 8) } }
+    var carScale: CGFloat = 1 { didSet { restyle() } }
     private var link: CADisplayLink?, before: CFTimeInterval = 0
     private var track: Track?, posts: [Post] = [], pieces: [(Piece, MKPolylineRenderer)] = [], top = 1.0
     private var middle = Geo(lat: 0, lon: 0), reach = 0.0, across = 0.0
@@ -64,7 +67,7 @@ final class ReplayStage: UIView, MKMapViewDelegate {
     }
     private func restyle() {
         wall.isHidden = look != .trip
-        let s: CGFloat = look == .chase ? 150 : look == .split ? 116 : 64
+        let s: CGFloat = (look == .chase ? 150 : look == .split ? 116 : 64) * carScale
         car.bounds = CGRect(x: 0, y: 0, width: s, height: s)
         for (_, r) in pieces { r.lineWidth = look == .trip ? 4 : 9; r.setNeedsDisplay() }
     }

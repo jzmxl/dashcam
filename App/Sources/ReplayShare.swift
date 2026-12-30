@@ -35,7 +35,7 @@ final class ShareCanvas: UIView {
 
     func set(_ l: ReplayLook, hasClip: Bool, satellite: Bool) {
         look = l; let w = Self.size.width, h = Self.size.height, tall = w * 9 / 16
-        stage.look = l; stage.satellite = satellite
+        stage.look = l; stage.satellite = satellite; stage.foot = 66; stage.carScale = 0.66
         clip.isHidden = l == .trip || !hasClip
         let split = l == .split && hasClip
         stage.frame = split ? CGRect(x: 0, y: tall, width: w, height: h - tall) : CGRect(origin: .zero, size: Self.size)

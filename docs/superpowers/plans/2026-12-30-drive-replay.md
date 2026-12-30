@@ -19,17 +19,17 @@
 - Gaps in the route, and a drive with only two positions.
 
 ### Task 1: Engine (`Kit/Sources/DashKit/Replay.swift`, `Kit/Tests/DashKitTests/ReplayTests.swift`)
-- [ ] `RoadLine.curve(_: Route) -> RoadLine`; `Track(_: RoadLine)`; `Track.moment(_: Date) -> Moment` (lat, lon, heading, speed, metres). Tests: passes through every fix, never runs backwards, stands still while parked, speed within 10% on a steady road.
-- [ ] `RoadMatcher.match(_: Route, limit:, ask:) async -> RoadLine`. Tests: follows a right angle, refuses a detour, stays inside its limit.
-- [ ] `Trips.split(_: [Fix]) -> [Route]`. Tests: five still minutes splits, a red light doesn't, wander alone is no trip.
-- [ ] `CarLog.battery(at:)`, `petrol(at:)`, `petrolSpans(_:_:)`; `HomeAssistant.visit(_:from:to:) -> Visit`. Tests against `fakehome.py`, with and without readings.
-- [ ] `Track.shareable(_ metres: Double) -> ClosedRange<Date>?`. Tests: loop from home, short drive is nil.
+- [x] `RoadLine.curve(_: Route) -> RoadLine`; `Track(_: RoadLine)`; `Track.moment(_: Date) -> Moment` (lat, lon, heading, speed, metres). Tests: passes through every fix, never runs backwards, stands still while parked, speed within 10% on a steady road.
+- [x] `RoadMatcher.match(_: Route, limit:, ask:) async -> RoadLine`. Tests: follows a right angle, refuses a detour, stays inside its limit.
+- [x] `Trips.split(_: [Fix]) -> [Route]`. Tests: five still minutes splits, a red light doesn't, wander alone is no trip.
+- [x] `CarLog.battery(at:)`, `petrol(at:)`, `petrolSpans(_:_:)`; `HomeAssistant.visit(_:from:to:) -> Visit`. Tests against `fakehome.py`, with and without readings.
+- [x] `Track.shareable(_ metres: Double) -> ClosedRange<Date>?`. Tests: loop from home, short drive is nil.
 
 ### Task 2: Replay screen (`App/Sources/Replay*.swift`)
-- [ ] `ReplayModel` (clock, track, readings, jumps), `ReplayMap` (map, camera, car, tall line), `ReplayScreen` (looks, timeline), `OldDrives`. Buttons in `DriveScreen` and `DrivesView`.
-- [ ] Pictures of every look in `pictures.yml`.
+- [x] `ReplayModel` (clock, track, readings, jumps), `ReplayMap` (map, camera, car, tall line), `ReplayScreen` (looks, timeline), `OldDrives`. Buttons in `DriveScreen` and `DrivesView`.
+- [x] Pictures of every look in `pictures.yml`.
 
 ### Task 3: Share as video (`App/Sources/ReplayShare.swift`)
-- [ ] Draws each frame of the look on screen into a 720 by 1280 MP4 and adds it to Saved.
+- [x] Draws each frame of the look on screen into a 720 by 1280 MP4 and adds it to Saved.
 
 ### Task 4: Whole-branch check, merge, .ipa

@@ -59,7 +59,7 @@ private struct DriveScreen: View {
             .overlay(alignment: .top) { if let t = toast { Text(t).font(.subheadline.weight(.semibold)).padding(.horizontal, 16).padding(.vertical, 10).background(Color.raised, in: Capsule()).padding(.top, 8) } }
             .task(id: routes.routes[drive.id]) { p.stops = await standing() }
             .onAppear(perform: open)
-            .onDisappear { p.close(); strip.stop(); frames.stop(); lapse?.cancel() }
+            .onDisappear { if replaying { return }; p.close(); strip.stop(); frames.stop(); lapse?.cancel() }
             .modifier(Follow(p: p, both: both, chosen: chosen, follow: follow, measure: measure, stop: strip.stop))
     }
     /// Kept apart so the compiler has less to chew on.
